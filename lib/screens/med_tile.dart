@@ -7,6 +7,7 @@ import '../models.dart';
 import '../theme.dart';
 import 'confirmacion_screen.dart';
 import 'new_medicina_screen.dart';
+import 'recordatorios_screen.dart';
 
 /// Tarjeta de medicamento para las listas de MediHora.
 class MedTile extends StatelessWidget {
@@ -227,7 +228,12 @@ class MedTile extends StatelessWidget {
                       ),
                       const SizedBox(width: 5),
                       Text(
-                        _formatearHora(context, med.hora),
+                        app.horasActivasDe(med).isEmpty
+                            ? 'Sin horario'
+                            : app
+                                .horasActivasDe(med)
+                                .map((h) => _formatearHora(context, h))
+                                .join(' · '),
                         style: const TextStyle(
                           color: kPrimario,
                           fontSize: 13,
@@ -313,6 +319,13 @@ class MedTile extends StatelessWidget {
               onSelected: (opcion) {
                 if (opcion == 'editar') {
                   _editar(context);
+                } else if (opcion == 'recordatorios') {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => RecordatoriosScreen(med: med),
+                    ),
+                  );
                 } else if (opcion == 'eliminar') {
                   if (!context.read<AppState>().puedeEditarMed(med)) {
                     _aviso(context,
@@ -344,6 +357,16 @@ class MedTile extends StatelessWidget {
                       Icon(Icons.edit_outlined),
                       SizedBox(width: 10),
                       Text('Editar'),
+                    ],
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'recordatorios',
+                  child: Row(
+                    children: [
+                      Icon(Icons.alarm_rounded),
+                      SizedBox(width: 10),
+                      Text('Recordatorios'),
                     ],
                   ),
                 ),

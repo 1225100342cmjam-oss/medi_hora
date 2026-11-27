@@ -11,6 +11,12 @@ class ReporteMedicoService {
     required AppUser paciente,
     required List<Medicamento> medicamentos,
     required List<Toma> tomas,
+
+    /// Tomas de hoy aún pendientes (puede haber varias por medicamento).
+    int? pendientesHoy,
+
+    /// Horarios activos por medicamento, p. ej. {id: ['08:00', '20:00']}.
+    Map<String, List<String>> horarios = const {},
   }) async {
     final pdf = pw.Document();
 
@@ -48,7 +54,7 @@ class ReporteMedicoService {
           t.fecha.day == ahora.day;
     }).length;
 
-    final pendientesHoy = medicamentos.where((m) {
+    final pendientes = pendientesHoy ?? medicamentos.where((m) {
       return !tomas.any((t) {
         return t.medId == m.id &&
             t.fecha.year == ahora.year &&
@@ -168,7 +174,7 @@ class ReporteMedicoService {
                 children: [
                   _celda('${medicamentos.length}'),
                   _celda('$tomasHoy'),
-                  _celda('$pendientesHoy'),
+                  _celda('$pendientes'),
                 ],
               ),
             ],
@@ -193,7 +199,9 @@ class ReporteMedicoService {
                 return [
                   m.nombre,
                   m.dosis,
-                  hora(m.hora),
+                  (horarios[m.id]?.isNotEmpty ?? false)
+                      ? horarios[m.id]!.map(hora).join(', ')
+                      : hora(m.hora),
                   m.info.trim().isEmpty ? 'Sin indicaciones' : m.info,
                 ];
               }).toList(),

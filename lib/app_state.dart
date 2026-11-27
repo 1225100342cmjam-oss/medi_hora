@@ -22,6 +22,26 @@ class ResumenPaciente {
   });
 }
 
+/// Una toma programada para un día concreto (un recordatorio aplicado a una
+/// fecha) junto con su estado calculado.
+class DosisProgramada {
+  final Recordatorio recordatorio;
+  final Medicamento medicamento;
+  final DateTime programada;
+
+  /// pendiente, tomada u omitida (la posposición se consulta aparte).
+  final EstadoToma estado;
+  final Toma? toma;
+
+  const DosisProgramada({
+    required this.recordatorio,
+    required this.medicamento,
+    required this.programada,
+    required this.estado,
+    this.toma,
+  });
+}
+
 class _Intentos {
   int fallos = 0;
   DateTime? bloqueadoHasta;
@@ -35,6 +55,7 @@ class AppState extends ChangeNotifier {
   List<Medicamento> meds = [];
   List<Cuidador> cuidadores = [];
   List<Toma> tomas = [];
+  List<Recordatorio> recordatorios = [];
   List<Consentimiento> consentimientos = [];
   final Map<String, ConfiguracionGeneral> _configs = {};
   List<EntradaBitacora> _bitacora = [];
@@ -68,6 +89,9 @@ class AppState extends ChangeNotifier {
     cuidadores =
         (await l('cuidadores')).map((e) => Cuidador.fromJson(e)).toList();
     tomas = (await l('tomas')).map((e) => Toma.fromJson(e)).toList();
+    recordatorios = (await l('recordatorios'))
+        .map((e) => Recordatorio.fromJson(e))
+        .toList();
     consentimientos = (await l('consentimientos'))
         .map((e) => Consentimiento.fromJson(e))
         .toList();
@@ -91,8 +115,29 @@ class AppState extends ChangeNotifier {
       ..clear()
       ..addAll(sn.map((k, v) => MapEntry(k, DateTime.parse(v as String))));
 
-    // Migración: contraseñas guardadas en texto legible por versiones previas.
     var migrado = false;
+
+    // Migración v3: cada medicamento con un horario único recibe un
+    // recordatorio diario equivalente. Solo se hace una vez para no recrear
+    // recordatorios que la persona haya eliminado a propósito.
+    if (await _store.read('schema') != '3') {
+      for (final m in meds) {
+        if (recordatorios.any((r) => r.medId == m.id)) continue;
+        final hora = Recordatorio.normalizarHora(m.hora);
+        if (hora == null) continue;
+        recordatorios.add(Recordatorio(
+          id: _id(),
+          medId: m.id,
+          pacienteEmail: m.pacienteEmail,
+          hora: hora,
+          creadoPor: m.creadoPor,
+        ));
+      }
+      await _store.write('schema', '3');
+      migrado = true;
+    }
+
+    // Migración: contraseñas guardadas en texto legible por versiones previas.
     for (final u in users) {
       final antigua = u.legacyPassword;
       if (antigua != null) {
@@ -142,6 +187,8 @@ class AppState extends ChangeNotifier {
       await _store.write(
           'cuidadores', j(cuidadores.map((e) => e.toJson()).toList()));
       await _store.write('tomas', j(tomas.map((e) => e.toJson()).toList()));
+      await _store.write(
+          'recordatorios', j(recordatorios.map((e) => e.toJson()).toList()));
       await _store.write('consentimientos',
           j(consentimientos.map((e) => e.toJson()).toList()));
       await _store.write(
@@ -604,35 +651,150 @@ class AppState extends ChangeNotifier {
 
   String nombreDe(String email) => usuarioPorEmail(email)?.nombre ?? email;
 
+  // ---------- Agenda de tomas ----------
+  /// Dosis programadas de [m] para [dia], con su estado. Una toma se asocia a
+  /// su recordatorio; las tomas antiguas (sin recordatorio) cubren las dosis
+  /// pendientes en orden de hora.
+  List<DosisProgramada> dosisDelDia(Medicamento m, DateTime dia) {
+    final recs = recordatorios
+        .where((r) => r.medId == m.id && r.aplicaEn(dia))
+        .toList()
+      ..sort((a, b) => a.minutosDelDia.compareTo(b.minutosDelDia));
+    if (recs.isEmpty) return const [];
+
+    final delDia = tomas
+        .where((t) => t.medId == m.id && mismoDia(t.fecha, dia))
+        .toList()
+      ..sort((a, b) => a.fecha.compareTo(b.fecha));
+
+    final directas = <String, Toma>{};
+    for (final r in recs) {
+      Toma? elegida;
+      for (final t in delDia) {
+        if (t.recordatorioId != r.id) continue;
+        if (t.estado == EstadoToma.tomada) {
+          elegida = t;
+          break;
+        }
+        if (t.estado == EstadoToma.omitida) elegida ??= t;
+      }
+      if (elegida != null) directas[r.id] = elegida;
+    }
+
+    final libres = delDia.where((t) => t.recordatorioId == null).toList();
+    final res = <DosisProgramada>[];
+    for (final r in recs) {
+      Toma? t = directas[r.id];
+      if (t == null || t.estado != EstadoToma.tomada) {
+        final i = libres.indexWhere((x) => x.estado == EstadoToma.tomada);
+        if (i >= 0) {
+          t = libres.removeAt(i);
+        } else if (t == null) {
+          final j = libres.indexWhere((x) => x.estado == EstadoToma.omitida);
+          if (j >= 0) t = libres.removeAt(j);
+        }
+      }
+      final p = r.hora.split(':');
+      res.add(DosisProgramada(
+        recordatorio: r,
+        medicamento: m,
+        programada: DateTime(dia.year, dia.month, dia.day,
+            int.tryParse(p.first) ?? 0, int.tryParse(p.last) ?? 0),
+        estado: t?.estado ?? EstadoToma.pendiente,
+        toma: t,
+      ));
+    }
+    return res;
+  }
+
+  DosisProgramada? _masCercana(Iterable<DosisProgramada> l, DateTime ahora) {
+    DosisProgramada? mejor;
+    var dif = 0;
+    for (final d in l) {
+      final x = d.programada.difference(ahora).inMinutes.abs();
+      if (mejor == null || x < dif) {
+        mejor = d;
+        dif = x;
+      }
+    }
+    return mejor;
+  }
+
+  /// `true` cuando ya no queda ninguna toma de hoy por registrar. Sin
+  /// horarios programados hoy, `true` si hay una toma registrada hoy.
   bool tomadoHoy(Medicamento m) {
-    final now = DateTime.now();
+    final hoy = DateTime.now();
+    final d = dosisDelDia(m, hoy);
+    if (d.isNotEmpty) return d.every((x) => x.estado == EstadoToma.tomada);
     return tomas.any((t) =>
         t.medId == m.id &&
         t.estado == EstadoToma.tomada &&
-        mismoDia(t.fecha, now));
+        mismoDia(t.fecha, hoy));
   }
 
   bool omitidoHoy(Medicamento m) {
-    final now = DateTime.now();
+    final hoy = DateTime.now();
+    final d = dosisDelDia(m, hoy);
+    if (d.isNotEmpty) return d.any((x) => x.estado == EstadoToma.omitida);
     return tomas.any((t) =>
         t.medId == m.id &&
         t.estado == EstadoToma.omitida &&
-        mismoDia(t.fecha, now));
+        mismoDia(t.fecha, hoy));
   }
 
   /// Estado de hoy calculado; no se edita directamente.
   EstadoToma estadoHoy(Medicamento m) {
     if (tomadoHoy(m)) return EstadoToma.tomada;
+    final d = dosisDelDia(m, DateTime.now());
+    if (d.any((x) => x.estado == EstadoToma.pendiente)) {
+      final s = snoozeUntil[m.id];
+      if (s != null && s.isAfter(DateTime.now())) return EstadoToma.pospuesta;
+      return EstadoToma.pendiente;
+    }
     if (omitidoHoy(m)) return EstadoToma.omitida;
-    final s = snoozeUntil[m.id];
-    if (s != null && s.isAfter(DateTime.now())) return EstadoToma.pospuesta;
     return EstadoToma.pendiente;
   }
 
-  /// Pendientes = ni tomadas ni omitidas hoy.
-  int pendientesHoy(String email) => medsDe(email)
-      .where((m) => !tomadoHoy(m) && !omitidoHoy(m))
-      .length;
+  /// Número de tomas de hoy que siguen pendientes.
+  int pendientesHoy(String email) {
+    final hoy = DateTime.now();
+    var n = 0;
+    for (final m in medsDe(email)) {
+      n += dosisDelDia(m, hoy)
+          .where((d) => d.estado == EstadoToma.pendiente)
+          .length;
+    }
+    return n;
+  }
+
+  /// Tomas programadas y tomadas hoy entre los medicamentos visibles.
+  ({int programadas, int tomadas}) get progresoHoy {
+    final hoy = DateTime.now();
+    var p = 0, t = 0;
+    for (final m in visibleMeds) {
+      final d = dosisDelDia(m, hoy);
+      p += d.length;
+      t += d.where((x) => x.estado == EstadoToma.tomada).length;
+    }
+    return (programadas: p, tomadas: t);
+  }
+
+  /// Horas (HH:mm) de los recordatorios activos de un medicamento.
+  List<String> horasActivasDe(Medicamento m) {
+    final l = recordatorios
+        .where((r) => r.medId == m.id && r.activo)
+        .map((r) => r.hora)
+        .toSet()
+        .toList()
+      ..sort();
+    return l;
+  }
+
+  /// Texto de los horarios de un medicamento, p. ej. "08:00 · 20:00".
+  String horariosDe(Medicamento m) {
+    final l = horasActivasDe(m);
+    return l.isEmpty ? 'Sin horario' : l.join(' · ');
+  }
 
   int get tomasHoy => tomas
       .where((t) =>
@@ -654,7 +816,13 @@ class AppState extends ChangeNotifier {
     return ResumenPaciente(
       totalMedicamentos: verTomas ? lista.length : null,
       pendientesHoy: verTomas
-          ? lista.where((m) => !tomadoHoy(m) && !omitidoHoy(m)).length
+          ? lista.fold<int>(
+              0,
+              (n, m) =>
+                  n +
+                  dosisDelDia(m, hoy)
+                      .where((d) => d.estado == EstadoToma.pendiente)
+                      .length)
           : null,
       omitidasHoy: verTomas
           ? tomas
@@ -716,21 +884,49 @@ class AppState extends ChangeNotifier {
   }
 
   // ---------- Medicinas ----------
+  Medicamento? _medPorId(String id) {
+    for (final m in meds) {
+      if (m.id == id) return m;
+    }
+    return null;
+  }
+
+  /// Mantiene `Medicamento.hora` como el horario activo más temprano.
+  void _sincronizarHora(Medicamento m) {
+    final l = recordatorios.where((r) => r.medId == m.id).toList()
+      ..sort((a, b) => a.minutosDelDia.compareTo(b.minutosDelDia));
+    if (l.isEmpty) return;
+    final act = l.where((r) => r.activo);
+    m.hora = (act.isNotEmpty ? act.first : l.first).hora;
+  }
+
   void addMed(String nombre, String dosis, String hora, String info,
       String pacienteEmail,
       {int cantidadPorToma = 1}) {
     _exigir(pacienteEmail, Permiso.editarMedicamentos);
+    final horaNorm = Recordatorio.normalizarHora(hora);
     final m = Medicamento(
       id: _id(),
       nombre: nombre.trim(),
       dosis: dosis.trim(),
-      hora: hora,
+      hora: horaNorm ?? hora,
       info: info.trim(),
       pacienteEmail: pacienteEmail,
       cantidadPorToma: cantidadPorToma < 1 ? 1 : cantidadPorToma,
       creadoPor: current!.email,
     );
     meds.add(m);
+    // El horario inicial se guarda como un recordatorio diario; se puede
+    // ajustar o ampliar desde la pantalla de Recordatorios.
+    if (horaNorm != null) {
+      recordatorios.add(Recordatorio(
+        id: _id(),
+        medId: m.id,
+        pacienteEmail: pacienteEmail,
+        hora: horaNorm,
+        creadoPor: current!.email,
+      ));
+    }
     _log(AccionBitacora.medicamentoCreado,
         paciente: pacienteEmail,
         tipoObjeto: 'medicamento',
@@ -744,12 +940,21 @@ class AppState extends ChangeNotifier {
     _exigir(m.pacienteEmail, Permiso.editarMedicamentos);
     m.nombre = nombre.trim();
     m.dosis = dosis.trim();
-    m.hora = hora;
     m.info = info.trim();
+
+    // La hora del formulario solo edita el horario cuando el medicamento
+    // tiene un único recordatorio; con varios se gestionan en Recordatorios.
+    final horaNorm = Recordatorio.normalizarHora(hora);
+    final propios = recordatorios.where((r) => r.medId == m.id).toList();
+    if (horaNorm != null && propios.length == 1) {
+      propios.first.hora = horaNorm;
+      propios.first.actualizadoPor = current!.email;
+    }
+    if (propios.length <= 1 && horaNorm != null) m.hora = horaNorm;
+    _sincronizarHora(m);
+
     m.actualizadoPor = current!.email;
     m.actualizadoEn = DateTime.now();
-    // Cambiar la hora no duplica recordatorios: hay una sola hora por
-    // medicamento y un posible aplazamiento anterior se descarta.
     snoozeUntil.remove(m.id);
     _log(AccionBitacora.medicamentoEditado,
         paciente: m.pacienteEmail,
@@ -758,6 +963,10 @@ class AppState extends ChangeNotifier {
         detalle: m.nombre);
     _changed();
   }
+
+  /// `true` si el medicamento tiene más de un recordatorio.
+  bool tieneVariosHorarios(Medicamento m) =>
+      recordatorios.where((r) => r.medId == m.id).length > 1;
 
   void updateCantidadPorToma(Medicamento m, int cantidad) {
     _exigir(m.pacienteEmail, Permiso.editarMedicamentos);
@@ -784,6 +993,7 @@ class AppState extends ChangeNotifier {
           detalle: m.nombre);
     } else {
       meds.removeWhere((e) => e.id == m.id);
+      recordatorios.removeWhere((r) => r.medId == m.id);
       existencias.remove(m.id);
       snoozeUntil.remove(m.id);
       _log(AccionBitacora.medicamentoEliminado,
@@ -796,29 +1006,221 @@ class AppState extends ChangeNotifier {
     return tieneTomas;
   }
 
-  DateTime _programadaHoy(Medicamento m) {
-    final p = m.hora.split(':');
-    final h = int.tryParse(p.first) ?? 0;
-    final min = p.length > 1 ? (int.tryParse(p[1]) ?? 0) : 0;
-    final n = DateTime.now();
-    return DateTime(n.year, n.month, n.day, h, min);
+  // ---------- Recordatorios ----------
+  /// Recordatorios de un medicamento (requiere permiso de consulta).
+  List<Recordatorio> recordatoriosDe(Medicamento m) {
+    if (!tienePermiso(m.pacienteEmail, Permiso.consultarTomas)) return [];
+    return recordatorios.where((r) => r.medId == m.id).toList()
+      ..sort((a, b) => a.minutosDelDia.compareTo(b.minutosDelDia));
   }
 
-  /// Registra la toma de hoy una sola vez y devuelve la racha. Descuenta de
-  /// la existencia las unidades definidas en `cantidadPorToma`. No sugiere
-  /// dosis ni compensaciones.
+  /// Aviso (no bloqueante) cuando la zona elegida en Configuración General
+  /// no es la automática: hoy los horarios usan la zona del dispositivo.
+  String? avisoZonaHoraria(String pacienteEmail) {
+    final z = configDe(pacienteEmail).zonaHoraria;
+    if (z == kZonasHorarias.first) return null;
+    return 'En Configuración general elegiste $z, pero los recordatorios se '
+        'programan con la zona del dispositivo (${DateTime.now().timeZoneName}). '
+        'Revisa que coincidan, sobre todo si viajas o cambia el horario de '
+        'verano.';
+  }
+
+  /// Valida un recordatorio antes de guardarlo. Devuelve el motivo del error
+  /// o `null` si es válido.
+  String? validarRecordatorio({
+    required Medicamento med,
+    required String hora,
+    required Set<DiaSemana> dias,
+    required DateTime inicio,
+    DateTime? fin,
+    required bool activo,
+    String? excluirId,
+  }) {
+    final h = Recordatorio.normalizarHora(hora);
+    if (h == null) return 'Escribe una hora válida (formato 24 h, HH:mm).';
+    if (dias.isEmpty) return 'Selecciona al menos un día de la semana.';
+    final i = soloFecha(inicio);
+    if (fin != null && soloFecha(fin).isBefore(i)) {
+      return 'La fecha de fin no puede ser anterior a la de inicio.';
+    }
+    if (activo) {
+      for (final o in recordatorios) {
+        if (o.medId != med.id || o.id == excluirId || !o.activo) continue;
+        if (o.hora != h) continue;
+        if (o.dias.intersection(dias).isEmpty) continue;
+        final oFin = o.fechaFin;
+        final traslapa = (fin == null || !o.fechaInicio.isAfter(soloFecha(fin))) &&
+            (oFin == null || !soloFecha(oFin).isBefore(i));
+        if (traslapa) {
+          return 'Ya existe un recordatorio activo de este medicamento a las '
+              '$h en esos días.';
+        }
+      }
+    }
+    return null;
+  }
+
+  String? addRecordatorio(
+    Medicamento med, {
+    required String hora,
+    required Set<DiaSemana> dias,
+    required DateTime inicio,
+    DateTime? fin,
+  }) {
+    if (!tienePermiso(med.pacienteEmail, Permiso.editarMedicamentos)) {
+      return 'No tienes permiso para editar los recordatorios de este paciente.';
+    }
+    final err = validarRecordatorio(
+        med: med, hora: hora, dias: dias, inicio: inicio, fin: fin, activo: true);
+    if (err != null) return err;
+    final r = Recordatorio(
+      id: _id(),
+      medId: med.id,
+      pacienteEmail: med.pacienteEmail,
+      hora: Recordatorio.normalizarHora(hora)!,
+      dias: {...dias},
+      fechaInicio: inicio,
+      fechaFin: fin == null ? null : soloFecha(fin),
+      creadoPor: current!.email,
+    );
+    recordatorios.add(r);
+    _sincronizarHora(med);
+    _log(AccionBitacora.recordatorioCreado,
+        paciente: med.pacienteEmail,
+        tipoObjeto: 'recordatorio',
+        objetoId: r.id,
+        detalle: '${med.nombre} · ${r.hora}');
+    _changed();
+    return null;
+  }
+
+  String? updateRecordatorio(
+    Recordatorio r, {
+    required String hora,
+    required Set<DiaSemana> dias,
+    required DateTime inicio,
+    DateTime? fin,
+  }) {
+    final med = _medPorId(r.medId);
+    if (med == null) return 'Medicamento no encontrado.';
+    if (!tienePermiso(r.pacienteEmail, Permiso.editarMedicamentos)) {
+      return 'No tienes permiso para editar los recordatorios de este paciente.';
+    }
+    final err = validarRecordatorio(
+        med: med,
+        hora: hora,
+        dias: dias,
+        inicio: inicio,
+        fin: fin,
+        activo: r.activo,
+        excluirId: r.id);
+    if (err != null) return err;
+    r.hora = Recordatorio.normalizarHora(hora)!;
+    r.dias = {...dias};
+    r.fechaInicio = soloFecha(inicio);
+    r.fechaFin = fin == null ? null : soloFecha(fin);
+    r.actualizadoPor = current!.email;
+    snoozeUntil.remove(med.id);
+    _sincronizarHora(med);
+    _log(AccionBitacora.recordatorioEditado,
+        paciente: r.pacienteEmail,
+        tipoObjeto: 'recordatorio',
+        objetoId: r.id,
+        detalle: '${med.nombre} · ${r.hora}');
+    _changed();
+    return null;
+  }
+
+  /// Pausa o reactiva un recordatorio. Reactivar vuelve a validar duplicados.
+  String? cambiarActivoRecordatorio(Recordatorio r, bool activo) {
+    final med = _medPorId(r.medId);
+    if (med == null) return 'Medicamento no encontrado.';
+    if (!tienePermiso(r.pacienteEmail, Permiso.editarMedicamentos)) {
+      return 'No tienes permiso para editar los recordatorios de este paciente.';
+    }
+    if (activo) {
+      final err = validarRecordatorio(
+          med: med,
+          hora: r.hora,
+          dias: r.dias,
+          inicio: r.fechaInicio,
+          fin: r.fechaFin,
+          activo: true,
+          excluirId: r.id);
+      if (err != null) return err;
+    }
+    r.activo = activo;
+    r.actualizadoPor = current!.email;
+    snoozeUntil.remove(med.id);
+    _sincronizarHora(med);
+    _log(
+        activo
+            ? AccionBitacora.recordatorioReactivado
+            : AccionBitacora.recordatorioPausado,
+        paciente: r.pacienteEmail,
+        tipoObjeto: 'recordatorio',
+        objetoId: r.id,
+        detalle: '${med.nombre} · ${r.hora}');
+    _changed();
+    return null;
+  }
+
+  /// Elimina el recordatorio; si ya tiene tomas registradas solo se pausa
+  /// para conservar el historial. Devuelve `true` cuando fue pausado.
+  bool eliminarRecordatorio(Recordatorio r) {
+    _exigir(r.pacienteEmail, Permiso.editarMedicamentos);
+    final med = _medPorId(r.medId);
+    final tieneTomas = tomas.any((t) => t.recordatorioId == r.id);
+    if (tieneTomas) {
+      r.activo = false;
+      r.actualizadoPor = current!.email;
+    } else {
+      recordatorios.removeWhere((x) => x.id == r.id);
+    }
+    if (med != null) {
+      snoozeUntil.remove(med.id);
+      _sincronizarHora(med);
+    }
+    _log(
+        tieneTomas
+            ? AccionBitacora.recordatorioPausado
+            : AccionBitacora.recordatorioEliminado,
+        paciente: r.pacienteEmail,
+        tipoObjeto: 'recordatorio',
+        objetoId: r.id,
+        detalle: '${med?.nombre ?? ''} · ${r.hora}');
+    _changed();
+    return tieneTomas;
+  }
+
+  // ---------- Tomas ----------
+  /// Registra la toma programada más cercana a este momento (una sola vez por
+  /// toma) y devuelve la racha. Descuenta de la existencia las unidades
+  /// definidas en `cantidadPorToma`. No sugiere dosis ni compensaciones.
   int marcarTomado(Medicamento m) {
     _exigir(m.pacienteEmail, Permiso.registrarTomas);
-    if (tomadoHoy(m)) {
-      snoozeUntil.remove(m.id);
+    final ahora = DateTime.now();
+    final dosis = dosisDelDia(m, ahora);
+
+    DosisProgramada? objetivo;
+    if (dosis.isNotEmpty) {
+      // Primero las pendientes; si no hay, una omitida se registra tarde.
+      objetivo = _masCercana(
+              dosis.where((d) => d.estado == EstadoToma.pendiente), ahora) ??
+          _masCercana(
+              dosis.where((d) => d.estado == EstadoToma.omitida), ahora);
+      if (objetivo == null) {
+        // Todas las tomas de hoy ya están registradas: no se duplican.
+        snoozeUntil.remove(m.id);
+        return racha(m.pacienteEmail);
+      }
+    } else if (tomadoHoy(m)) {
       return racha(m.pacienteEmail);
     }
 
-    // Una omisión previa de hoy pasa a ser una toma tardía registrada; se
-    // conserva el registro de la omisión.
-    final programada = _programadaHoy(m);
-    final ahora = DateTime.now();
-    final tardia = ahora.difference(programada).inMinutes > toleranciaTomaMin;
+    final programada = objetivo?.programada;
+    final tardia =
+        programada != null && ahora.difference(programada).inMinutes > toleranciaTomaMin;
 
     tomas.add(Toma(
       id: _id(),
@@ -826,6 +1228,7 @@ class AppState extends ChangeNotifier {
       nombre: m.nombre,
       dosis: m.dosis,
       pacienteEmail: m.pacienteEmail,
+      recordatorioId: objetivo?.recordatorio.id,
       fecha: ahora,
       estado: EstadoToma.tomada,
       programadaPara: programada,
@@ -849,22 +1252,24 @@ class AppState extends ChangeNotifier {
     return racha(m.pacienteEmail);
   }
 
-  /// Corrección: retira la toma de hoy. Requiere permiso y queda en bitácora.
+  /// Corrección: retira la última toma registrada hoy. Requiere permiso y
+  /// queda en bitácora.
   void desmarcar(Medicamento m) {
     _exigir(m.pacienteEmail, Permiso.registrarTomas);
-    final now = DateTime.now();
-    final quitar = tomas
+    final hoy = DateTime.now();
+    final candidatas = tomas
         .where((t) =>
             t.medId == m.id &&
             t.estado == EstadoToma.tomada &&
-            mismoDia(t.fecha, now))
-        .toList();
-    if (quitar.isEmpty) return;
+            mismoDia(t.fecha, hoy))
+        .toList()
+      ..sort((a, b) => b.fecha.compareTo(a.fecha));
+    if (candidatas.isEmpty) return;
 
-    tomas.removeWhere((t) => quitar.any((q) => q.id == t.id));
+    final quitar = candidatas.first;
+    tomas.removeWhere((t) => t.id == quitar.id);
     if (existencias.containsKey(m.id)) {
-      existencias[m.id] =
-          existencias[m.id]! + m.cantidadPorToma * quitar.length;
+      existencias[m.id] = existencias[m.id]! + m.cantidadPorToma;
     }
     _log(AccionBitacora.tomaCorregida,
         paciente: m.pacienteEmail,
@@ -874,20 +1279,32 @@ class AppState extends ChangeNotifier {
     _changed();
   }
 
-  /// Marca la toma de hoy como omitida, con una nota opcional.
+  /// Marca como omitida la toma pendiente más cercana de hoy, con una nota
+  /// opcional.
   String? marcarOmitido(Medicamento m, {String? nota}) {
     _exigir(m.pacienteEmail, Permiso.registrarTomas);
-    if (tomadoHoy(m)) return 'Esta toma ya fue registrada como tomada.';
-    if (omitidoHoy(m)) return 'Esta toma ya fue marcada como omitida.';
+    final ahora = DateTime.now();
+    final dosis = dosisDelDia(m, ahora);
+    if (dosis.isEmpty) {
+      return 'Hoy no hay tomas programadas para este medicamento.';
+    }
+    final objetivo = _masCercana(
+        dosis.where((d) => d.estado == EstadoToma.pendiente), ahora);
+    if (objetivo == null) {
+      return dosis.every((d) => d.estado == EstadoToma.tomada)
+          ? 'Las tomas de hoy ya fueron registradas.'
+          : 'Las tomas pendientes de hoy ya fueron marcadas como omitidas.';
+    }
     tomas.add(Toma(
       id: _id(),
       medId: m.id,
       nombre: m.nombre,
       dosis: m.dosis,
       pacienteEmail: m.pacienteEmail,
-      fecha: DateTime.now(),
+      recordatorioId: objetivo.recordatorio.id,
+      fecha: ahora,
       estado: EstadoToma.omitida,
-      programadaPara: _programadaHoy(m),
+      programadaPara: objetivo.programada,
       registradaPor: current!.email,
       nota: (nota ?? '').trim().isEmpty ? null : nota!.trim(),
     ));
@@ -1059,6 +1476,10 @@ class AppState extends ChangeNotifier {
         for (final e in existencias.entries)
           if (ids.contains(e.key)) e.key: e.value,
       },
+      'recordatorios': recordatorios
+          .where((r) => r.pacienteEmail == u.email)
+          .map((r) => r.toJson())
+          .toList(),
       'tomas':
           tomas.where((t) => t.pacienteEmail == u.email).map((t) => t.toJson()).toList(),
       'vinculos': cuidadores
@@ -1093,6 +1514,7 @@ class AppState extends ChangeNotifier {
 
     meds.removeWhere((m) => m.pacienteEmail == email);
     tomas.removeWhere((t) => t.pacienteEmail == email);
+    recordatorios.removeWhere((r) => r.pacienteEmail == email);
     for (final id in medIds) {
       existencias.remove(id);
       snoozeUntil.remove(id);

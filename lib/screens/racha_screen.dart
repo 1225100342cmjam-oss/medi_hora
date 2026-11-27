@@ -55,10 +55,10 @@ class _RachaScreenState extends State<RachaScreen> {
     final esHoy = _esMismoDia(_diaSeleccionado, hoy);
 
     // El estado actual de las tomas se consulta para el día de hoy.
-    final totalMedicamentos = medicamentos.length;
-    final tomadosHoy = medicamentos
-        .where((med) => appState.tomadoHoy(med))
-        .length;
+    // Progreso por tomas programadas hoy (un medicamento puede tener varias).
+    final progreso = appState.progresoHoy;
+    final totalMedicamentos = progreso.programadas;
+    final tomadosHoy = progreso.tomadas;
 
     final porcentaje = totalMedicamentos == 0
         ? 0.0
@@ -188,7 +188,7 @@ class _RachaScreenState extends State<RachaScreen> {
                             bottom: 5,
                           ),
                           child: Text(
-                            'de $totalMedicamentos medicamentos',
+                            'de $totalMedicamentos tomas',
                             style: const TextStyle(
                               color: Colors.white,
                               fontSize: 15,

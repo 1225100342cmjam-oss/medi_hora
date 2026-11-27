@@ -263,6 +263,138 @@ class Medicamento {
 }
 
 // ---------------------------------------------------------------------------
+// Recordatorio
+// ---------------------------------------------------------------------------
+
+enum DiaSemana { lunes, martes, miercoles, jueves, viernes, sabado, domingo }
+
+extension DiaSemanaX on DiaSemana {
+  String get label => switch (this) {
+        DiaSemana.lunes => 'Lunes',
+        DiaSemana.martes => 'Martes',
+        DiaSemana.miercoles => 'Miércoles',
+        DiaSemana.jueves => 'Jueves',
+        DiaSemana.viernes => 'Viernes',
+        DiaSemana.sabado => 'Sábado',
+        DiaSemana.domingo => 'Domingo',
+      };
+
+  String get corto => switch (this) {
+        DiaSemana.lunes => 'Lun',
+        DiaSemana.martes => 'Mar',
+        DiaSemana.miercoles => 'Mié',
+        DiaSemana.jueves => 'Jue',
+        DiaSemana.viernes => 'Vie',
+        DiaSemana.sabado => 'Sáb',
+        DiaSemana.domingo => 'Dom',
+      };
+
+  /// Coincide con `DateTime.weekday` (lunes = 1 ... domingo = 7).
+  int get weekday => index + 1;
+}
+
+DateTime soloFecha(DateTime d) => DateTime(d.year, d.month, d.day);
+
+/// Horario de un medicamento. Un medicamento puede tener varios recordatorios
+/// (por ejemplo, 08:00 y 20:00, o solo fines de semana).
+class Recordatorio {
+  final String id, medId, pacienteEmail;
+
+  /// Formato 24 h `HH:mm`.
+  String hora;
+  Set<DiaSemana> dias;
+  DateTime fechaInicio;
+  DateTime? fechaFin;
+  bool activo;
+  String? creadoPor, actualizadoPor;
+
+  Recordatorio({
+    required this.id,
+    required this.medId,
+    required this.pacienteEmail,
+    required this.hora,
+    Set<DiaSemana>? dias,
+    DateTime? fechaInicio,
+    this.fechaFin,
+    this.activo = true,
+    this.creadoPor,
+    this.actualizadoPor,
+  })  : dias = dias ?? {...DiaSemana.values},
+        fechaInicio = soloFecha(fechaInicio ?? DateTime.now());
+
+  static final RegExp _formatoHora = RegExp(r'^([01]\d|2[0-3]):[0-5]\d$');
+
+  static bool horaValida(String h) => _formatoHora.hasMatch(h);
+
+  /// Normaliza `8:5` o `8:05` a `08:05`; devuelve `null` si no es válida.
+  static String? normalizarHora(String h) {
+    final m = RegExp(r'^(\d{1,2}):(\d{1,2})$').firstMatch(h.trim());
+    if (m == null) return null;
+    final r = '${m.group(1)!.padLeft(2, '0')}:${m.group(2)!.padLeft(2, '0')}';
+    return horaValida(r) ? r : null;
+  }
+
+  int get minutosDelDia {
+    final p = hora.split(':');
+    return (int.tryParse(p.first) ?? 0) * 60 +
+        (p.length > 1 ? (int.tryParse(p[1]) ?? 0) : 0);
+  }
+
+  /// ¿Corresponde programar este recordatorio en [dia]?
+  bool aplicaEn(DateTime dia) {
+    if (!activo) return false;
+    final d = soloFecha(dia);
+    if (!dias.contains(DiaSemana.values[d.weekday - 1])) return false;
+    if (d.isBefore(fechaInicio)) return false;
+    final fin = fechaFin;
+    if (fin != null && d.isAfter(soloFecha(fin))) return false;
+    return true;
+  }
+
+  String get diasLabel {
+    if (dias.length == 7) return 'Todos los días';
+    final orden = DiaSemana.values.where(dias.contains).toList();
+    if (orden.length == 5 && !dias.contains(DiaSemana.sabado) && !dias.contains(DiaSemana.domingo)) {
+      return 'Lunes a viernes';
+    }
+    if (orden.length == 2 && dias.contains(DiaSemana.sabado) && dias.contains(DiaSemana.domingo)) {
+      return 'Fines de semana';
+    }
+    return orden.map((d) => d.corto).join(', ');
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'medId': medId,
+        'pacienteEmail': pacienteEmail,
+        'hora': hora,
+        'dias': dias.map((d) => d.name).toList(),
+        'fechaInicio': fechaInicio.toIso8601String(),
+        'fechaFin': fechaFin?.toIso8601String(),
+        'activo': activo,
+        'creadoPor': creadoPor,
+        'actualizadoPor': actualizadoPor,
+      };
+
+  factory Recordatorio.fromJson(Map<String, dynamic> j) => Recordatorio(
+        id: j['id'],
+        medId: j['medId'],
+        pacienteEmail: j['pacienteEmail'],
+        hora: j['hora'],
+        dias: {
+          for (final n in (j['dias'] as List? ?? const []))
+            _porNombre(DiaSemana.values, n, DiaSemana.lunes),
+        },
+        fechaInicio: DateTime.parse(j['fechaInicio']),
+        fechaFin:
+            j['fechaFin'] != null ? DateTime.parse(j['fechaFin']) : null,
+        activo: j['activo'] != false,
+        creadoPor: j['creadoPor'] as String?,
+        actualizadoPor: j['actualizadoPor'] as String?,
+      );
+}
+
+// ---------------------------------------------------------------------------
 // Vínculo de Cuidado
 // ---------------------------------------------------------------------------
 
@@ -340,6 +472,10 @@ class Cuidador {
 /// correspondía según el medicamento.
 class Toma {
   final String id, medId, nombre, dosis, pacienteEmail;
+
+  /// Recordatorio que originó la toma; `null` en tomas antiguas o fuera de
+  /// horario.
+  final String? recordatorioId;
   final DateTime fecha;
   final EstadoToma estado;
   final DateTime? programadaPara;
@@ -354,6 +490,7 @@ class Toma {
     required this.dosis,
     required this.pacienteEmail,
     required this.fecha,
+    this.recordatorioId,
     this.estado = EstadoToma.tomada,
     this.programadaPara,
     String? registradaPor,
@@ -367,6 +504,7 @@ class Toma {
         'nombre': nombre,
         'dosis': dosis,
         'pacienteEmail': pacienteEmail,
+        'recordatorioId': recordatorioId,
         'fecha': fecha.toIso8601String(),
         'estado': estado.name,
         'programadaPara': programadaPara?.toIso8601String(),
@@ -381,6 +519,7 @@ class Toma {
         nombre: j['nombre'],
         dosis: j['dosis'],
         pacienteEmail: j['pacienteEmail'],
+        recordatorioId: j['recordatorioId'] as String?,
         fecha: DateTime.parse(j['fecha']),
         estado: _porNombre(EstadoToma.values, j['estado'], EstadoToma.tomada),
         programadaPara: j['programadaPara'] != null
@@ -515,6 +654,11 @@ enum AccionBitacora {
   medicamentoArchivado,
   medicamentoEliminado,
   existenciaAjustada,
+  recordatorioCreado,
+  recordatorioEditado,
+  recordatorioPausado,
+  recordatorioReactivado,
+  recordatorioEliminado,
   tomaRegistrada,
   tomaOmitida,
   tomaPospuesta,
@@ -544,6 +688,11 @@ extension AccionBitacoraX on AccionBitacora {
         AccionBitacora.medicamentoArchivado => 'Medicamento archivado',
         AccionBitacora.medicamentoEliminado => 'Medicamento eliminado',
         AccionBitacora.existenciaAjustada => 'Existencias ajustadas',
+        AccionBitacora.recordatorioCreado => 'Recordatorio creado',
+        AccionBitacora.recordatorioEditado => 'Recordatorio editado',
+        AccionBitacora.recordatorioPausado => 'Recordatorio pausado',
+        AccionBitacora.recordatorioReactivado => 'Recordatorio reactivado',
+        AccionBitacora.recordatorioEliminado => 'Recordatorio eliminado',
         AccionBitacora.tomaRegistrada => 'Toma registrada',
         AccionBitacora.tomaOmitida => 'Toma omitida',
         AccionBitacora.tomaPospuesta => 'Toma pospuesta',
@@ -572,7 +721,12 @@ extension AccionBitacoraX on AccionBitacora {
         AccionBitacora.medicamentoEditado ||
         AccionBitacora.medicamentoArchivado ||
         AccionBitacora.medicamentoEliminado ||
-        AccionBitacora.existenciaAjustada =>
+        AccionBitacora.existenciaAjustada ||
+        AccionBitacora.recordatorioCreado ||
+        AccionBitacora.recordatorioEditado ||
+        AccionBitacora.recordatorioPausado ||
+        AccionBitacora.recordatorioReactivado ||
+        AccionBitacora.recordatorioEliminado =>
           'Medicamentos',
         AccionBitacora.tomaRegistrada ||
         AccionBitacora.tomaOmitida ||

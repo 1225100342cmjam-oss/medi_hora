@@ -12,6 +12,7 @@ import 'bitacora_screen.dart';
 import 'cuidadores_screen.dart';
 import 'notificacion_screen.dart';
 import 'perfil_screen.dart';
+import 'recordatorios_screen.dart';
 
 class ConfiguracionScreen extends StatelessWidget {
   const ConfiguracionScreen({super.key});
@@ -67,6 +68,10 @@ class ConfiguracionScreen extends StatelessWidget {
         paciente: paciente,
         medicamentos: medicamentos,
         tomas: tomas,
+        pendientesHoy: app.pendientesHoy(paciente.email),
+        horarios: {
+          for (final m in medicamentos) m.id: app.horasActivasDe(m),
+        },
       );
 
       if (!context.mounted) return;
@@ -289,6 +294,21 @@ class ConfiguracionScreen extends StatelessWidget {
                     ),
                   ),
                   const Divider(height: 1),
+                  if (usuario.rol != Rol.admin) ...[
+                    ListTile(
+                      leading: const Icon(Icons.alarm_rounded, color: kPrimario),
+                      title: const Text('Recordatorios'),
+                      subtitle: const Text('Horarios, días y fechas por medicamento'),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const RecordatoriosScreen(),
+                        ),
+                      ),
+                    ),
+                    const Divider(height: 1),
+                  ],
                   ListTile(
                     leading: const Icon(Icons.tune_rounded, color: kPrimario),
                     title: const Text('Configuración general'),

@@ -102,6 +102,20 @@ class _NewMedicinaScreenState extends State<NewMedicinaScreen> {
   }
 
   Future<void> _seleccionarHora() async {
+    // Con varios recordatorios, los horarios se gestionan en su pantalla.
+    if (widget.med != null &&
+        context.read<AppState>().tieneVariosHorarios(widget.med!)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Este medicamento tiene varios horarios. Edítalos en '
+            '"Recordatorios".',
+          ),
+        ),
+      );
+      return;
+    }
+
     TimeOfDay inicial = TimeOfDay.now();
 
     final partes = _hora.text.split(':');
