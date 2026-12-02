@@ -168,6 +168,235 @@ class _PerfilScreenState extends State<PerfilScreen> {
     if (ok == true && mounted) _msg('Contraseña actualizada.');
   }
 
+  Future<void> _configurarPin() async {
+    final app = context.read<AppState>();
+    final conPin = app.tienePin;
+    final actual = TextEditingController();
+    final nuevo = TextEditingController();
+    final confirmar = TextEditingController();
+    final form = GlobalKey<FormState>();
+    String? error;
+    var cargando = false;
+
+    InputDecoration deco(String t) =>
+        InputDecoration(labelText: t, counterText: '');
+
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: Text(conPin ? 'Cambiar PIN' : 'Crear PIN de acceso'),
+          content: Form(
+            key: form,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (conPin)
+                    TextFormField(
+                      controller: actual,
+                      obscureText: true,
+                      keyboardType: TextInputType.number,
+                      maxLength: 6,
+                      decoration: deco('PIN actual'),
+                      validator: (v) =>
+                          (v == null || v.isEmpty) ? 'Campo obligatorio' : null,
+                    ),
+                  TextFormField(
+                    controller: nuevo,
+                    obscureText: true,
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    decoration: deco('PIN nuevo (4 a 6 dígitos)'),
+                    validator: (v) => AppState.validarPin(v ?? ''),
+                  ),
+                  TextFormField(
+                    controller: confirmar,
+                    obscureText: true,
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    decoration: deco('Confirmar PIN'),
+                    validator: (v) =>
+                        v != nuevo.text ? 'Los PIN no coinciden' : null,
+                  ),
+                  if (error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Text(error!, style: const TextStyle(color: kRojo)),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed:
+                  cargando ? null : () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: cargando
+                  ? null
+                  : () async {
+                      if (!form.currentState!.validate()) return;
+                      setD(() {
+                        cargando = true;
+                        error = null;
+                      });
+                      final err = await app.configurarPin(nuevo.text,
+                          pinActual: conPin ? actual.text : null);
+                      if (err == null) {
+                        if (dialogContext.mounted) {
+                          Navigator.pop(dialogContext, true);
+                        }
+                      } else {
+                        setD(() {
+                          cargando = false;
+                          error = err;
+                        });
+                      }
+                    },
+              child: Text(cargando ? 'Guardando...' : 'Guardar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    actual.dispose();
+    nuevo.dispose();
+    confirmar.dispose();
+    if (ok == true && mounted) _msg('PIN guardado.');
+  }
+
+  Future<void> _quitarPin() async {
+    final app = context.read<AppState>();
+    final pin = TextEditingController();
+    String? error;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text('Quitar PIN de acceso'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Escribe tu PIN actual para quitar el bloqueo.'),
+              TextField(
+                controller: pin,
+                obscureText: true,
+                keyboardType: TextInputType.number,
+                maxLength: 6,
+                decoration:
+                    const InputDecoration(labelText: 'PIN actual', counterText: ''),
+              ),
+              if (error != null)
+                Text(error!, style: const TextStyle(color: kRojo)),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Cancelar')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: kRojo),
+              onPressed: () async {
+                final err = await app.quitarPin(pin.text);
+                if (err == null) {
+                  if (dialogContext.mounted) Navigator.pop(dialogContext, true);
+                } else {
+                  setD(() => error = err);
+                }
+              },
+              child: const Text('Quitar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    pin.dispose();
+    if (ok == true && mounted) _msg('PIN eliminado.');
+  }
+
+  Future<void> _cambiarBiometria(bool activar) async {
+    final app = context.read<AppState>();
+    if (activar) {
+      if (!await app.biometriaDisponible()) {
+        _msg('Este dispositivo no tiene huella o rostro configurados.');
+        return;
+      }
+      final ok = await app.intentarBiometriaPrueba();
+      if (!ok) {
+        _msg('No se pudo verificar tu huella o rostro.');
+        return;
+      }
+    }
+    final cfg = ConfiguracionGeneral.fromJson(app.config.toJson())
+      ..biometria = activar;
+    app.guardarConfig(cfg);
+  }
+
+  Widget _seccionPin(AppState app) {
+    final cfg = app.config;
+    final conPin = app.tienePin;
+    const opciones = {0: 'Inmediatamente', 30: '30 segundos', 60: '1 minuto', 300: '5 minutos'};
+
+    return Column(
+      children: [
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.pin_outlined, color: kPrimario),
+          title: Text(conPin ? 'Cambiar PIN de acceso' : 'Crear PIN de acceso'),
+          subtitle: Text(conPin
+              ? 'La app se bloquea y pide tu PIN.'
+              : 'Protege tus datos de salud con un PIN de 4 a 6 dígitos.'),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: _configurarPin,
+        ),
+        if (conPin) ...[
+          const Divider(height: 1),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            secondary: const Icon(Icons.fingerprint_rounded, color: kPrimario),
+            title: const Text('Desbloquear con huella o rostro'),
+            value: cfg.biometria,
+            onChanged: _cambiarBiometria,
+          ),
+          const Divider(height: 1),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.timer_outlined, color: kPrimario),
+            title: const Text('Bloquear al salir de la app'),
+            trailing: DropdownButton<int>(
+              value: opciones.containsKey(cfg.bloqueoSegundos)
+                  ? cfg.bloqueoSegundos
+                  : 30,
+              underline: const SizedBox.shrink(),
+              items: [
+                for (final e in opciones.entries)
+                  DropdownMenuItem(value: e.key, child: Text(e.value)),
+              ],
+              onChanged: (v) {
+                if (v == null) return;
+                final nueva = ConfiguracionGeneral.fromJson(cfg.toJson())
+                  ..bloqueoSegundos = v;
+                app.guardarConfig(nueva);
+              },
+            ),
+          ),
+          const Divider(height: 1),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.lock_open_rounded, color: kRojo),
+            title: const Text('Quitar PIN', style: TextStyle(color: kRojo)),
+            onTap: _quitarPin,
+          ),
+        ],
+      ],
+    );
+  }
+
   Future<void> _retirarCompartir() async {
     final confirmar = await showDialog<bool>(
       context: context,
@@ -324,12 +553,19 @@ class _PerfilScreenState extends State<PerfilScreen> {
             const SizedBox(height: 18),
             _tarjeta(
               titulo: 'Seguridad',
-              hijo: ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.lock_outline_rounded, color: kPrimario),
-                title: const Text('Cambiar contraseña'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: _cambiarPassword,
+              hijo: Column(
+                children: [
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.lock_outline_rounded,
+                        color: kPrimario),
+                    title: const Text('Cambiar contraseña'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: _cambiarPassword,
+                  ),
+                  const Divider(height: 1),
+                  _seccionPin(app),
+                ],
               ),
             ),
             const SizedBox(height: 18),

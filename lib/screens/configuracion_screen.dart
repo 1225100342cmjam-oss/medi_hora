@@ -294,21 +294,20 @@ class ConfiguracionScreen extends StatelessWidget {
                     ),
                   ),
                   const Divider(height: 1),
-                  if (usuario.rol != Rol.admin) ...[
-                    ListTile(
-                      leading: const Icon(Icons.alarm_rounded, color: kPrimario),
-                      title: const Text('Recordatorios'),
-                      subtitle: const Text('Horarios, días y fechas por medicamento'),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const RecordatoriosScreen(),
-                        ),
+                  ListTile(
+                    leading: const Icon(Icons.alarm_rounded, color: kPrimario),
+                    title: const Text('Recordatorios'),
+                    subtitle:
+                        const Text('Horarios, días y fechas por medicamento'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const RecordatoriosScreen(),
                       ),
                     ),
-                    const Divider(height: 1),
-                  ],
+                  ),
+                  const Divider(height: 1),
                   ListTile(
                     leading: const Icon(Icons.tune_rounded, color: kPrimario),
                     title: const Text('Configuración general'),

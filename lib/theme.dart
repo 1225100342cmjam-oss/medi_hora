@@ -31,7 +31,70 @@ TextStyle slab(
       fontWeight: FontWeight.w700,
     );
 
-ThemeData buildTheme() {
+const _kNegro = Color(0xFF000000);
+const _kAzulContraste = Color(0xFF002B7A);
+
+/// Tema de la app. Con [altoContraste] usa texto negro sobre fondo blanco,
+/// bordes marcados y botones azul oscuro.
+ThemeData buildTheme({bool altoContraste = false}) {
+  final t = _temaBase();
+  return altoContraste ? _temaAltoContraste(t) : t;
+}
+
+ThemeData _temaAltoContraste(ThemeData t) {
+  const borde = BorderSide(color: _kNegro, width: 2);
+  return t.copyWith(
+    scaffoldBackgroundColor: kBlanco,
+    colorScheme: t.colorScheme.copyWith(
+      primary: _kAzulContraste,
+      onSurface: _kNegro,
+      outline: _kNegro,
+    ),
+    textTheme: t.textTheme.apply(bodyColor: _kNegro, displayColor: _kNegro),
+    appBarTheme: t.appBarTheme.copyWith(
+      backgroundColor: kBlanco,
+      foregroundColor: _kNegro,
+    ),
+    inputDecorationTheme: t.inputDecorationTheme.copyWith(
+      labelStyle: const TextStyle(color: _kNegro, fontSize: 17),
+      hintStyle: const TextStyle(color: _kNegro, fontSize: 16),
+      border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12), borderSide: borde),
+      enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12), borderSide: borde),
+      focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: _kAzulContraste, width: 3)),
+    ),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: _kAzulContraste,
+        foregroundColor: kBlanco,
+        minimumSize: const Size(48, 52),
+        textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        backgroundColor: _kAzulContraste,
+        foregroundColor: kBlanco,
+        minimumSize: const Size(48, 52),
+        textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: _kNegro,
+        minimumSize: const Size(48, 52),
+        side: borde,
+        textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+      ),
+    ),
+    dividerTheme: const DividerThemeData(color: _kNegro, thickness: 1.5, space: 24),
+  );
+}
+
+ThemeData _temaBase() {
   final base = ThemeData(
     useMaterial3: true,
     colorScheme: ColorScheme.fromSeed(

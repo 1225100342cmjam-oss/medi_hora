@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'alarm_scheduler.dart';
+import 'biometria.dart';
 import 'models.dart';
 import 'secure_store.dart';
 import 'security.dart';
@@ -56,6 +58,7 @@ class AppState extends ChangeNotifier {
   List<Cuidador> cuidadores = [];
   List<Toma> tomas = [];
   List<Recordatorio> recordatorios = [];
+  List<Notificacion> notificaciones = [];
   List<Consentimiento> consentimientos = [];
   final Map<String, ConfiguracionGeneral> _configs = {};
   List<EntradaBitacora> _bitacora = [];
@@ -63,6 +66,19 @@ class AppState extends ChangeNotifier {
   /// Existencias del botiquín: id de medicamento -> unidades disponibles.
   Map<String, int> existencias = {};
   AppUser? current;
+
+  /// Alarmas del sistema (notificaciones locales). `null` en pruebas o en
+  /// plataformas sin soporte.
+  AlarmaScheduler? alarmas;
+
+  /// Biometría del dispositivo (huella o rostro) para desbloquear.
+  ProveedorBiometria? biometria;
+
+  /// `true` mientras la app está bloqueada y pide el PIN.
+  bool bloqueada = false;
+  final _Intentos _intentosPin = _Intentos();
+  DateTime? _desbloqueadaEn;
+  static const Duration _bloqueoPin = Duration(seconds: 30);
 
   /// Recordatorios pospuestos: id de medicamento -> hasta cuándo.
   final Map<String, DateTime> snoozeUntil = {};
@@ -84,13 +100,26 @@ class AppState extends ChangeNotifier {
     Future<List<dynamic>> l(String k) async =>
         jsonDecode(await _store.read(k) ?? '[]') as List;
 
-    users = (await l('users')).map((e) => AppUser.fromJson(e)).toList();
+    // El rol de administrador ya no existe: esas cuentas (que no tenían datos
+    // clínicos) se descartan junto con sus consentimientos.
+    final crudos = await l('users');
+    final admins = <String>{
+      for (final e in crudos)
+        if ((e as Map)['rol'] == 'admin') e['email'] as String,
+    };
+    users = crudos
+        .where((e) => (e as Map)['rol'] != 'admin')
+        .map((e) => AppUser.fromJson(e as Map<String, dynamic>))
+        .toList();
     meds = (await l('meds')).map((e) => Medicamento.fromJson(e)).toList();
     cuidadores =
         (await l('cuidadores')).map((e) => Cuidador.fromJson(e)).toList();
     tomas = (await l('tomas')).map((e) => Toma.fromJson(e)).toList();
     recordatorios = (await l('recordatorios'))
         .map((e) => Recordatorio.fromJson(e))
+        .toList();
+    notificaciones = (await l('notificaciones'))
+        .map((e) => Notificacion.fromJson(e as Map<String, dynamic>))
         .toList();
     consentimientos = (await l('consentimientos'))
         .map((e) => Consentimiento.fromJson(e))
@@ -116,6 +145,10 @@ class AppState extends ChangeNotifier {
       ..addAll(sn.map((k, v) => MapEntry(k, DateTime.parse(v as String))));
 
     var migrado = false;
+    if (admins.isNotEmpty) {
+      consentimientos.removeWhere((c) => admins.contains(c.usuarioEmail));
+      migrado = true;
+    }
 
     // Migración v3: cada medicamento con un horario único recibe un
     // recordatorio diario equivalente. Solo se hace una vez para no recrear
@@ -152,6 +185,9 @@ class AppState extends ChangeNotifier {
     for (final u in users) {
       if (u.email == session && u.estado == EstadoCuenta.activa) current = u;
     }
+    // Con PIN configurado, la sesión restaurada arranca bloqueada.
+    bloqueada = current != null && (current!.pinHash ?? '').isNotEmpty;
+    _sincronizarVencidas();
   }
 
   /// Mueve los datos de SharedPreferences (sin cifrar) al almacén cifrado y
@@ -189,6 +225,8 @@ class AppState extends ChangeNotifier {
       await _store.write('tomas', j(tomas.map((e) => e.toJson()).toList()));
       await _store.write(
           'recordatorios', j(recordatorios.map((e) => e.toJson()).toList()));
+      await _store.write(
+          'notificaciones', j(notificaciones.map((e) => e.toJson()).toList()));
       await _store.write('consentimientos',
           j(consentimientos.map((e) => e.toJson()).toList()));
       await _store.write(
@@ -214,8 +252,69 @@ class AppState extends ChangeNotifier {
   Future<void> esperarGuardado() => _guardando;
 
   void _changed() {
+    _sincronizarVencidas();
     _guardar();
     notifyListeners();
+    reprogramarAlarmas();
+  }
+
+  // ---------- Alarmas del sistema ----------
+  Future<void> _programando = Future.value();
+
+  /// Recalcula y reemplaza las alarmas programadas. Se llama tras cada
+  /// cambio de datos y al abrir o reanudar la app. Se serializa para que dos
+  /// llamadas seguidas no se mezclen.
+  Future<void> reprogramarAlarmas() {
+    final s = alarmas;
+    if (s == null) return Future.value();
+    _programando = _programando
+        .then((_) => s.reprogramar(planDeAlarmas()))
+        .catchError((Object _) {});
+    return _programando;
+  }
+
+  /// Alarmas que corresponden al paciente con sesión: sus tomas pendientes de
+  /// los próximos [dias] días y las posposiciones vigentes. El sistema limita
+  /// las notificaciones pendientes (iOS: 64), por eso se corta en [maximo].
+  List<AlarmaPlan> planDeAlarmas({
+    DateTime? ahora,
+    int dias = 7,
+    int maximo = 60,
+  }) {
+    final u = current;
+    if (u == null || u.rol != Rol.paciente) return const [];
+    final cfg = configDe(u.email);
+    if (!cfg.canales.contains(CanalNotificacion.enApp)) return const [];
+
+    final t0 = ahora ?? DateTime.now();
+    final items = <({DateTime cuando, Medicamento med})>[];
+    for (final m in meds.where((m) => m.activo && m.pacienteEmail == u.email)) {
+      for (var i = 0; i < dias; i++) {
+        final dia = DateTime(t0.year, t0.month, t0.day + i);
+        for (final d in dosisDelDia(m, dia)) {
+          if (d.estado != EstadoToma.pendiente) continue;
+          if (!d.programada.isAfter(t0)) continue;
+          items.add((cuando: d.programada, med: m));
+        }
+      }
+      final s = snoozeUntil[m.id];
+      if (s != null && s.isAfter(t0)) items.add((cuando: s, med: m));
+    }
+    items.sort((a, b) => a.cuando.compareTo(b.cuando));
+
+    final discreto = cfg.ocultarMedicamentoEnBloqueo;
+    return [
+      for (var i = 0; i < items.length && i < maximo; i++)
+        AlarmaPlan(
+          id: i + 1,
+          cuando: items[i].cuando,
+          titulo: discreto ? 'MediHora' : 'Hora de tu medicamento',
+          cuerpo: discreto
+              ? 'Es hora de tu medicación.'
+              : '${items[i].med.nombre} · ${items[i].med.dosis}',
+          payload: 'toma:${items[i].med.id}',
+        ),
+    ];
   }
 
   // ---------- Bitácora ----------
@@ -269,7 +368,7 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
-  /// El paciente consulta su actividad. El cuidador y el administrador no.
+  /// El paciente consulta su actividad. El cuidador no.
   List<EntradaBitacora> get miBitacora {
     final u = current;
     if (u == null || u.rol != Rol.paciente) return const [];
@@ -301,7 +400,7 @@ class AppState extends ChangeNotifier {
   /// mantenga vigente su consentimiento para compartir información.
   Cuidador? _vinculoActivoCon(String pacienteEmail) {
     final u = current;
-    if (u == null || u.rol == Rol.admin) return null;
+    if (u == null) return null;
     if (!tieneConsentimiento(
         pacienteEmail, TipoConsentimiento.compartirConCuidadores)) {
       return null;
@@ -340,9 +439,9 @@ class AppState extends ChangeNotifier {
   // ---------- Cuenta ----------
   String _mensajeEstado(EstadoCuenta e) => switch (e) {
         EstadoCuenta.inactiva =>
-          'Tu cuenta está inactiva. Contacta al administrador para reactivarla.',
+          'Tu cuenta está inactiva y no puede iniciar sesión.',
         EstadoCuenta.suspendida =>
-          'Tu cuenta está suspendida. Contacta al administrador.',
+          'Tu cuenta está suspendida y no puede iniciar sesión.',
         EstadoCuenta.activa => '',
       };
 
@@ -357,9 +456,6 @@ class AppState extends ChangeNotifier {
     required bool consentimientoCompartir,
   }) async {
     email = email.trim().toLowerCase();
-    if (rol == Rol.admin) {
-      return 'Este tipo de cuenta no se puede crear desde el registro.';
-    }
     if (!consentimientoSalud) {
       return 'Necesitamos tu consentimiento para tratar tus datos de salud.';
     }
@@ -398,6 +494,7 @@ class AppState extends ChangeNotifier {
     }
 
     current = u;
+    bloqueada = false;
     _log(AccionBitacora.registro,
         paciente: rol == Rol.paciente ? email : null,
         tipoObjeto: 'usuario',
@@ -459,6 +556,7 @@ class AppState extends ChangeNotifier {
     }
 
     current = usuario;
+    bloqueada = false;
     _log(AccionBitacora.inicioSesion,
         paciente: usuario.rol == Rol.paciente ? usuario.email : null);
     _changed();
@@ -471,6 +569,7 @@ class AppState extends ChangeNotifier {
           paciente: current!.rol == Rol.paciente ? current!.email : null);
     }
     current = null;
+    bloqueada = false;
     _changed();
   }
 
@@ -506,18 +605,305 @@ class AppState extends ChangeNotifier {
     _changed();
   }
 
-  /// Solo el administrador cambia el estado de una cuenta ajena.
-  String? cambiarEstadoCuenta(AppUser objetivo, EstadoCuenta nuevo) {
+// ---------- Notificaciones ----------
+  void _notificar({
+    required String destinatario,
+    required TipoNotificacion tipo,
+    required String titulo,
+    required String cuerpo,
+    String? refTipo,
+    String? refId,
+    String? paciente,
+    String? clave,
+    DateTime? fecha,
+    EstadoNotificacion estado = EstadoNotificacion.enviada,
+  }) {
+    if (clave != null &&
+        notificaciones
+            .any((n) => n.clave == clave && n.destinatarioEmail == destinatario)) {
+      return;
+    }
+    notificaciones.add(Notificacion(
+      id: _id(),
+      destinatarioEmail: destinatario,
+      tipo: tipo,
+      fechaEnvio: fecha ?? DateTime.now(),
+      titulo: titulo,
+      cuerpo: cuerpo,
+      referenciaTipo: refTipo,
+      referenciaId: refId,
+      pacienteEmail: paciente,
+      clave: clave,
+      estado: estado,
+    ));
+    if (notificaciones.length > 400) {
+      notificaciones.sort((a, b) => a.fechaEnvio.compareTo(b.fechaEnvio));
+      notificaciones.removeRange(0, notificaciones.length - 300);
+    }
+  }
+
+  /// Notificaciones del usuario actual, de la más reciente a la más antigua.
+  List<Notificacion> get misNotificaciones {
     final u = current;
-    if (u == null || u.rol != Rol.admin) return 'Acción no autorizada.';
-    if (objetivo.email == u.email) return 'No puedes cambiar tu propia cuenta.';
-    objetivo.estado = nuevo;
-    _log(AccionBitacora.estadoCuentaCambiado,
-        tipoObjeto: 'usuario',
-        objetoId: objetivo.email,
-        detalle: nuevo.label);
+    if (u == null) return const [];
+    final l =
+        notificaciones.where((n) => n.destinatarioEmail == u.email).toList();
+    l.sort((a, b) => b.fechaEnvio.compareTo(a.fechaEnvio));
+    return l;
+  }
+
+  int get noLeidas => misNotificaciones.where((n) => !n.leida).length;
+
+  void marcarLeida(Notificacion n) {
+    if (n.leida) return;
+    n.estado = EstadoNotificacion.leida;
+    _guardar();
+    notifyListeners();
+  }
+
+  void marcarTodasLeidas() {
+    for (final n in misNotificaciones) {
+      n.estado = EstadoNotificacion.leida;
+    }
+    _guardar();
+    notifyListeners();
+  }
+
+  /// Genera los registros de las tomas de hoy cuya hora ya pasó (la alarma
+  /// del sistema ya sonó) y actualiza la lista. Se llama al abrir o reanudar
+  /// la app y al abrir el centro de notificaciones.
+  void refrescarNotificaciones() {
+    _sincronizarVencidas();
+    _guardar();
+    notifyListeners();
+  }
+
+  void _sincronizarVencidas() {
+    final u = current;
+    if (u == null || u.rol != Rol.paciente) return;
+    if (!configDe(u.email).canales.contains(CanalNotificacion.enApp)) return;
+    final ahora = DateTime.now();
+    for (final m in meds.where((m) => m.activo && m.pacienteEmail == u.email)) {
+      for (final d in dosisDelDia(m, ahora)) {
+        if (d.programada.isAfter(ahora)) continue;
+        _notificar(
+          destinatario: u.email,
+          tipo: TipoNotificacion.recordatorioToma,
+          titulo: 'Hora de tu medicamento',
+          cuerpo: '${m.nombre} · ${m.dosis} a las ${d.recordatorio.hora}',
+          refTipo: 'medicamento',
+          refId: m.id,
+          paciente: u.email,
+          clave:
+              'dosis:${d.recordatorio.id}:${ahora.year}-${ahora.month}-${ahora.day}',
+          fecha: d.programada,
+          estado: d.estado == EstadoToma.pendiente
+              ? EstadoNotificacion.enviada
+              : EstadoNotificacion.leida,
+        );
+      }
+    }
+  }
+
+  /// Cuidadores con vínculo activo que pueden recibir alertas de [paciente]
+  /// y tienen el [permiso] indicado.
+  List<String> _cuidadoresConAlerta(String paciente, Permiso permiso) {
+    if (!tieneConsentimiento(
+        paciente, TipoConsentimiento.compartirConCuidadores)) {
+      return const [];
+    }
+    return [
+      for (final c in cuidadores)
+        if (c.pacienteEmail == paciente &&
+            c.estado == EstadoVinculo.activo &&
+            c.cuidadorEmail != null &&
+            c.permisos.contains(Permiso.recibirAlertas) &&
+            c.permisos.contains(permiso))
+          c.cuidadorEmail!,
+    ];
+  }
+
+  /// Avisa cuando la existencia pasa a "baja" o "agotada". El paciente y los
+  /// cuidadores con permiso reciben el registro; la notificación del sistema
+  /// se muestra solo a quien tiene la sesión abierta.
+  void _alertaExistencias(Medicamento m, EstadoExistencia antes) {
+    if (!existencias.containsKey(m.id)) return;
+    final ahora = estadoExistencia(m);
+    if (ahora == EstadoExistencia.normal || ahora == antes) return;
+
+    final cfg = configDe(m.pacienteEmail);
+    if (!cfg.alertasExistenciasBajas) return;
+
+    final agotado = ahora == EstadoExistencia.agotado;
+    final titulo = agotado ? 'Medicamento agotado' : 'Existencias bajas';
+    final cuerpo = agotado
+        ? '${m.nombre} se agotó. Revisa tu botiquín.'
+        : 'Quedan ${existenciaDe(m.id)} unidades de ${m.nombre}.';
+
+    final destinatarios = <String>{
+      m.pacienteEmail,
+      ..._cuidadoresConAlerta(m.pacienteEmail, Permiso.consultarExistencias),
+    };
+    for (final d in destinatarios) {
+      _notificar(
+        destinatario: d,
+        tipo: TipoNotificacion.existenciasBajas,
+        titulo: titulo,
+        cuerpo: cuerpo,
+        refTipo: 'medicamento',
+        refId: m.id,
+        paciente: m.pacienteEmail,
+      );
+    }
+
+    final u = current;
+    if (u != null && destinatarios.contains(u.email)) {
+      final discreto = configDe(u.email).ocultarMedicamentoEnBloqueo;
+      alarmas?.avisarAhora(
+        discreto ? 'MediHora' : titulo,
+        discreto ? 'Revisa tus existencias de medicación.' : cuerpo,
+        payload: 'stock:${m.id}',
+      );
+    }
+  }
+
+  void _alertaOmitida(Medicamento m) {
+    final cfg = configDe(m.pacienteEmail);
+    if (!cfg.alertasTomasOmitidas) return;
+    final destinatarios = <String>{
+      m.pacienteEmail,
+      ..._cuidadoresConAlerta(m.pacienteEmail, Permiso.consultarTomas),
+    };
+    for (final d in destinatarios) {
+      _notificar(
+        destinatario: d,
+        tipo: TipoNotificacion.tomaOmitida,
+        titulo: 'Toma omitida',
+        cuerpo: d == m.pacienteEmail
+            ? 'Marcaste como omitida una toma de ${m.nombre}.'
+            : '${nombreDe(m.pacienteEmail)} omitió una toma de ${m.nombre}.',
+        refTipo: 'medicamento',
+        refId: m.id,
+        paciente: m.pacienteEmail,
+      );
+    }
+  }
+
+  // ---------- PIN de acceso ----------
+  bool get tienePin => (current?.pinHash ?? '').isNotEmpty;
+
+  static String? validarPin(String pin) => RegExp(r'^\d{4,6}$').hasMatch(pin)
+      ? null
+      : 'El PIN debe tener de 4 a 6 dígitos.';
+
+  Future<bool> _pinCorrecto(AppUser u, String pin) async {
+    if ((u.pinHash ?? '').isEmpty || (u.pinSalt ?? '').isEmpty) return false;
+    final h = await Seguridad.hash(pin, u.pinSalt!, u.pinIter);
+    return Seguridad.iguales(h, u.pinHash!);
+  }
+
+  /// Crea o cambia el PIN. Si ya existe, exige el PIN actual.
+  Future<String?> configurarPin(String pin, {String? pinActual}) async {
+    final u = current;
+    if (u == null) return 'No hay una sesión activa.';
+    final err = validarPin(pin);
+    if (err != null) return err;
+    if (tienePin) {
+      if (pinActual == null || !await _pinCorrecto(u, pinActual)) {
+        return 'El PIN actual no es correcto.';
+      }
+    }
+    final sal = Seguridad.nuevaSal();
+    u.pinSalt = sal;
+    u.pinIter = Seguridad.iteraciones;
+    u.pinHash = await Seguridad.hash(pin, sal, u.pinIter);
+    _log(AccionBitacora.pinConfigurado,
+        paciente: u.rol == Rol.paciente ? u.email : null);
     _changed();
     return null;
+  }
+
+  Future<String?> quitarPin(String pinActual) async {
+    final u = current;
+    if (u == null || !tienePin) return null;
+    if (!await _pinCorrecto(u, pinActual)) return 'El PIN actual no es correcto.';
+    u.pinHash = null;
+    u.pinSalt = null;
+    u.pinIter = 0;
+    final cfg = configDe(u.email);
+    if (cfg.biometria) {
+      cfg.biometria = false;
+      _configs[u.email] = cfg;
+    }
+    bloqueada = false;
+    _log(AccionBitacora.pinEliminado,
+        paciente: u.rol == Rol.paciente ? u.email : null);
+    _changed();
+    return null;
+  }
+
+  /// Desbloquea con el PIN. Tras 5 intentos fallidos espera 30 segundos.
+  Future<String?> desbloquearConPin(String pin) async {
+    final u = current;
+    if (u == null || !tienePin) {
+      bloqueada = false;
+      notifyListeners();
+      return null;
+    }
+    final hasta = _intentosPin.bloqueadoHasta;
+    if (hasta != null && DateTime.now().isBefore(hasta)) {
+      final seg = hasta.difference(DateTime.now()).inSeconds + 1;
+      return 'Demasiados intentos. Espera $seg segundos.';
+    }
+    if (await _pinCorrecto(u, pin)) {
+      _intentosPin
+        ..fallos = 0
+        ..bloqueadoHasta = null;
+      bloqueada = false;
+      _desbloqueadaEn = DateTime.now();
+      notifyListeners();
+      return null;
+    }
+    _intentosPin.fallos++;
+    if (_intentosPin.fallos >= _maxIntentos) {
+      _intentosPin
+        ..fallos = 0
+        ..bloqueadoHasta = DateTime.now().add(_bloqueoPin);
+      return 'Demasiados intentos. Espera ${_bloqueoPin.inSeconds} segundos.';
+    }
+    return 'PIN incorrecto.';
+  }
+
+  /// Bloquea la app (si hay PIN) y pide el PIN al volver.
+  void bloquear() {
+    // Tras desbloquear, el diálogo biométrico del sistema puede pausar la app
+    // un instante: se ignora el bloqueo durante unos segundos.
+    final reciente = _desbloqueadaEn != null &&
+        DateTime.now().difference(_desbloqueadaEn!).inSeconds < 5;
+    if (current != null && tienePin && !bloqueada && !reciente) {
+      bloqueada = true;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> biometriaDisponible() async =>
+      await biometria?.disponible() ?? false;
+
+  /// Comprueba la biometría al activarla en Ajustes (no cambia el bloqueo).
+  Future<bool> intentarBiometriaPrueba() async =>
+      await biometria?.autenticar('Confirma tu huella o rostro') ?? false;
+
+  /// Intenta desbloquear con huella o rostro (solo si está activada y hay PIN
+  /// de respaldo).
+  Future<bool> intentarBiometria(String motivo) async {
+    if (!tienePin || !config.biometria) return false;
+    final ok = await biometria?.autenticar(motivo) ?? false;
+    if (ok) {
+      bloqueada = false;
+      _desbloqueadaEn = DateTime.now();
+      notifyListeners();
+    }
+    return ok;
   }
 
   // ---------- Consentimientos ----------
@@ -590,13 +976,10 @@ class AppState extends ChangeNotifier {
   }
 
   // ---------- Consultas ----------
-  List<AppUser> get pacientes =>
-      users.where((u) => u.rol == Rol.paciente).toList();
-
   /// Pacientes con vínculo activo hacia el cuidador actual.
   List<AppUser> get pacientesVinculados {
     final u = current;
-    if (u == null || u.rol == Rol.admin) return const [];
+    if (u == null) return const [];
     final emails = <String>{
       for (final c in cuidadores)
         if (c.cuidadorEmail == u.email &&
@@ -613,11 +996,10 @@ class AppState extends ChangeNotifier {
       .where((p) => tienePermiso(p.email, Permiso.editarMedicamentos))
       .toList();
 
-  /// El paciente ve lo suyo; el cuidador solo lo autorizado; el administrador
-  /// no ve datos clínicos.
+  /// El paciente ve lo suyo; el cuidador solo lo autorizado.
   List<Medicamento> get visibleMeds {
     final u = current;
-    if (u == null || u.rol == Rol.admin) return [];
+    if (u == null) return [];
     final l = meds
         .where((m) =>
             m.activo && tienePermiso(m.pacienteEmail, Permiso.consultarTomas))
@@ -1236,11 +1618,13 @@ class AppState extends ChangeNotifier {
       tardia: tardia,
     ));
 
+    final estadoAntes = estadoExistencia(m);
     if (existencias.containsKey(m.id)) {
       final actual = existencias[m.id]!;
       existencias[m.id] =
           (actual - m.cantidadPorToma) < 0 ? 0 : actual - m.cantidadPorToma;
     }
+    _alertaExistencias(m, estadoAntes);
 
     snoozeUntil.remove(m.id);
     _log(AccionBitacora.tomaRegistrada,
@@ -1309,6 +1693,7 @@ class AppState extends ChangeNotifier {
       nota: (nota ?? '').trim().isEmpty ? null : nota!.trim(),
     ));
     snoozeUntil.remove(m.id);
+    _alertaOmitida(m);
     _log(AccionBitacora.tomaOmitida,
         paciente: m.pacienteEmail, tipoObjeto: 'medicamento', objetoId: m.id);
     _changed();
@@ -1343,7 +1728,10 @@ class AppState extends ChangeNotifier {
       return 'No tienes permiso para modificar las existencias.';
     }
     final anterior = existencias[medId];
+    final estadoAntes =
+        anterior == null ? EstadoExistencia.normal : estadoExistencia(m);
     existencias[medId] = cantidad < 0 ? 0 : cantidad;
+    _alertaExistencias(m, estadoAntes);
     _log(AccionBitacora.existenciaAjustada,
         paciente: m.pacienteEmail,
         tipoObjeto: 'medicamento',
@@ -1404,6 +1792,17 @@ class AppState extends ChangeNotifier {
         tipoObjeto: 'vinculo',
         objetoId: c.id,
         detalle: correo.isEmpty ? 'Solo contacto' : 'Invitación enviada');
+    if (correo.isNotEmpty) {
+      _notificar(
+        destinatario: correo,
+        tipo: TipoNotificacion.vinculo,
+        titulo: 'Invitación para ser cuidador',
+        cuerpo: '${u.nombre} te invitó a ser su cuidador.',
+        refTipo: 'vinculo',
+        refId: c.id,
+        paciente: u.email,
+      );
+    }
     _changed();
     return null;
   }
@@ -1447,6 +1846,16 @@ class AppState extends ChangeNotifier {
     }
     c.estado = aceptar ? EstadoVinculo.activo : EstadoVinculo.rechazado;
     if (aceptar) c.fechaInicio = DateTime.now();
+    _notificar(
+      destinatario: c.pacienteEmail,
+      tipo: TipoNotificacion.vinculo,
+      titulo: aceptar ? 'Invitación aceptada' : 'Invitación rechazada',
+      cuerpo:
+          '${nombreDe(c.cuidadorEmail!)} ${aceptar ? 'aceptó' : 'rechazó'} ser tu cuidador.',
+      refTipo: 'vinculo',
+      refId: c.id,
+      paciente: c.pacienteEmail,
+    );
     _log(aceptar ? AccionBitacora.vinculoAceptado : AccionBitacora.vinculoRechazado,
         paciente: c.pacienteEmail, tipoObjeto: 'vinculo', objetoId: c.id);
     _changed();
@@ -1491,6 +1900,7 @@ class AppState extends ChangeNotifier {
           .map((c) => c.toJson())
           .toList(),
       'configuracion': configDe(u.email).toJson(),
+      'notificaciones': misNotificaciones.map((n) => n.toJson()).toList(),
       'bitacora': miBitacora.map((e) => e.toJson()).toList(),
     };
     _log(AccionBitacora.datosExportados,
@@ -1515,6 +1925,8 @@ class AppState extends ChangeNotifier {
     meds.removeWhere((m) => m.pacienteEmail == email);
     tomas.removeWhere((t) => t.pacienteEmail == email);
     recordatorios.removeWhere((r) => r.pacienteEmail == email);
+    notificaciones.removeWhere(
+        (n) => n.destinatarioEmail == email || n.pacienteEmail == email);
     for (final id in medIds) {
       existencias.remove(id);
       snoozeUntil.remove(id);
@@ -1541,6 +1953,7 @@ class AppState extends ChangeNotifier {
     _resellarBitacora();
 
     current = null;
+    bloqueada = false;
     _changed();
     return null;
   }

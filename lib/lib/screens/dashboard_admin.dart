@@ -128,12 +128,8 @@ class DashboardAdmin extends StatelessWidget {
                         ),
                         subtitle: Text(usuario.email),
                         trailing: StatusChip(
-                          label: usuario.estado == EstadoCuenta.activa
-                              ? usuario.rol.label
-                              : '${usuario.rol.label} · ${usuario.estado.label}',
-                          color: usuario.estado == EstadoCuenta.activa
-                              ? kPrimario
-                              : kNaranja,
+                          label: usuario.rol.label,
+                          color: kPrimario,
                         ),
                         onTap: () {
                           showDialog(
@@ -143,30 +139,10 @@ class DashboardAdmin extends StatelessWidget {
                                 title: Text(usuario.nombre),
                                 content: Text(
                                   'Rol: ${usuario.rol.label}\n'
-                                  'Estado: ${usuario.estado.label}\n'
-                                  'Correo: ${usuario.email}\n\n'
-                                  'El administrador no tiene acceso a datos '
-                                  'clínicos.',
+                                  'Edad: ${usuario.edad}\n'
+                                  'Correo: ${usuario.email}',
                                 ),
                                 actions: [
-                                  if (usuario.email != app.current?.email)
-                                    TextButton(
-                                      onPressed: () {
-                                        app.cambiarEstadoCuenta(
-                                          usuario,
-                                          usuario.estado ==
-                                                  EstadoCuenta.activa
-                                              ? EstadoCuenta.suspendida
-                                              : EstadoCuenta.activa,
-                                        );
-                                        Navigator.pop(dialogContext);
-                                      },
-                                      child: Text(
-                                        usuario.estado == EstadoCuenta.activa
-                                            ? 'Suspender cuenta'
-                                            : 'Reactivar cuenta',
-                                      ),
-                                    ),
                                   TextButton(
                                     onPressed: () {
                                       Navigator.pop(dialogContext);

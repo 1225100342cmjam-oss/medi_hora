@@ -109,8 +109,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
         'Organiza tus medicamentos, consulta tus horarios y registra tus tomas.',
       Rol.cuidador =>
         'Apoya el seguimiento de los medicamentos y las existencias autorizadas.',
-      Rol.admin =>
-        'Administra los registros y supervisa la información de la aplicación.',
     };
   }
 
@@ -118,7 +116,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
     return switch (rol) {
       Rol.paciente => Icons.person_rounded,
       Rol.cuidador => Icons.volunteer_activism_rounded,
-      Rol.admin => Icons.admin_panel_settings_rounded,
     };
   }
 
@@ -477,7 +474,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           ),
                           const SizedBox(height: 14),
 
-                          for (final rol in const [Rol.paciente, Rol.cuidador])
+                          for (final rol in Rol.values)
                             Padding(
                               padding: const EdgeInsets.only(bottom: 10),
                               child: _tarjetaRol(rol),

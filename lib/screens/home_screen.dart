@@ -6,8 +6,8 @@ import '../models.dart';
 import '../theme.dart';
 import 'botiquin_screen.dart';
 import 'configuracion_screen.dart';
-import 'dashboard_admin.dart';
 import 'dashboard_cuidador.dart';
+import 'notificaciones_screen.dart';
 import 'dashboard_paciente.dart';
 import 'historial_screen.dart';
 import 'new_medicina_screen.dart';
@@ -27,12 +27,21 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _pestana = 0;
 
+  @override
+  void initState() {
+    super.initState();
+    // Si la app se abrió tocando una alarma, se muestra ese recordatorio.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) context.read<AppState>().alarmas?.abrirPendiente();
+    });
+  }
+
   void _agregarMedicina(AppState app) {
     final usuario = app.current;
     if (usuario == null) return;
 
     // El cuidador solo agrega medicamentos a pacientes que le dieron permiso
-    // de edición; el administrador no accede a datos clínicos.
+    // de edición.
     if (usuario.rol != Rol.paciente && app.pacientesEditables.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -55,7 +64,6 @@ class _HomeScreenState extends State<HomeScreen> {
     return switch (rol) {
       Rol.paciente => const DashboardPaciente(),
       Rol.cuidador => const DashboardCuidador(),
-      Rol.admin => const DashboardAdmin(),
     };
   }
 
@@ -67,6 +75,20 @@ class _HomeScreenState extends State<HomeScreen> {
         backgroundColor: kPrimario,
         foregroundColor: kBlanco,
         elevation: 0,
+        actions: [
+          IconButton(
+            tooltip: 'Notificaciones',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const NotificacionesScreen()),
+            ),
+            icon: Badge(
+              isLabelVisible: app.noLeidas > 0,
+              label: Text('${app.noLeidas}'),
+              child: const Icon(Icons.notifications_outlined),
+            ),
+          ),
+        ],
       ),
       floatingActionButton: BigFab(onPressed: () => _agregarMedicina(app)),
       body: SafeArea(

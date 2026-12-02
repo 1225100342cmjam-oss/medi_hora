@@ -8,11 +8,10 @@ import 'package:crypto/crypto.dart';
 
 /// Perfil principal de la cuenta. El acceso a los datos de otra persona NO
 /// depende de este valor: lo determina un Vínculo de Cuidado autorizado.
-enum Rol { admin, paciente, cuidador }
+enum Rol { paciente, cuidador }
 
 extension RolX on Rol {
   String get label => switch (this) {
-        Rol.admin => 'Administrador',
         Rol.paciente => 'Paciente',
         Rol.cuidador => 'Cuidador',
       };
@@ -130,6 +129,10 @@ class AppUser {
   String passwordSalt;
   int passwordIter;
 
+  /// PIN de acceso a la app (4 a 6 dígitos), guardado solo como hash.
+  String? pinHash, pinSalt;
+  int pinIter;
+
   /// Solo se llena al leer datos de versiones anteriores; se convierte a hash
   /// durante la carga y no se serializa.
   String? legacyPassword;
@@ -146,6 +149,9 @@ class AppUser {
     this.passwordHash = '',
     this.passwordSalt = '',
     this.passwordIter = 0,
+    this.pinHash,
+    this.pinSalt,
+    this.pinIter = 0,
     this.legacyPassword,
   }) : creadoEn = creadoEn ?? DateTime.now();
 
@@ -172,6 +178,9 @@ class AppUser {
         'passwordHash': passwordHash,
         'passwordSalt': passwordSalt,
         'passwordIter': passwordIter,
+        'pinHash': pinHash,
+        'pinSalt': pinSalt,
+        'pinIter': pinIter,
       };
 
   factory AppUser.fromJson(Map<String, dynamic> j) {
@@ -193,6 +202,9 @@ class AppUser {
       passwordHash: (j['passwordHash'] as String?) ?? '',
       passwordSalt: (j['passwordSalt'] as String?) ?? '',
       passwordIter: (j['passwordIter'] as num?)?.toInt() ?? 0,
+      pinHash: j['pinHash'] as String?,
+      pinSalt: j['pinSalt'] as String?,
+      pinIter: (j['pinIter'] as num?)?.toInt() ?? 0,
       legacyPassword: j['password'] as String?,
     );
   }
@@ -600,6 +612,15 @@ class ConfiguracionGeneral {
   /// pantalla bloqueada.
   bool ocultarMedicamentoEnBloqueo;
 
+  /// Accesibilidad: factor de tamaño de texto (1.0 a 1.5) y alto contraste.
+  double escalaTexto;
+  bool altoContraste;
+
+  /// Bloqueo con PIN: segundos en segundo plano antes de volver a pedirlo
+  /// (0 = inmediato) y uso de biometría para desbloquear.
+  int bloqueoSegundos;
+  bool biometria;
+
   ConfiguracionGeneral({
     this.minutosPosposicion = 10,
     this.umbralExistenciasBajas = 5,
@@ -608,6 +629,10 @@ class ConfiguracionGeneral {
     this.alertasTomasOmitidas = true,
     this.alertasExistenciasBajas = true,
     this.ocultarMedicamentoEnBloqueo = true,
+    this.escalaTexto = 1.0,
+    this.altoContraste = false,
+    this.bloqueoSegundos = 30,
+    this.biometria = false,
   }) : canales = canales ?? {CanalNotificacion.enApp};
 
   Map<String, dynamic> toJson() => {
@@ -618,6 +643,10 @@ class ConfiguracionGeneral {
         'alertasTomasOmitidas': alertasTomasOmitidas,
         'alertasExistenciasBajas': alertasExistenciasBajas,
         'ocultarMedicamentoEnBloqueo': ocultarMedicamentoEnBloqueo,
+        'escalaTexto': escalaTexto,
+        'altoContraste': altoContraste,
+        'bloqueoSegundos': bloqueoSegundos,
+        'biometria': biometria,
       };
 
   factory ConfiguracionGeneral.fromJson(Map<String, dynamic> j) =>
@@ -634,6 +663,104 @@ class ConfiguracionGeneral {
         alertasTomasOmitidas: j['alertasTomasOmitidas'] != false,
         alertasExistenciasBajas: j['alertasExistenciasBajas'] != false,
         ocultarMedicamentoEnBloqueo: j['ocultarMedicamentoEnBloqueo'] != false,
+        escalaTexto: (j['escalaTexto'] as num?)?.toDouble() ?? 1.0,
+        altoContraste: j['altoContraste'] == true,
+        bloqueoSegundos: (j['bloqueoSegundos'] as num?)?.toInt() ?? 30,
+        biometria: j['biometria'] == true,
+      );
+}
+
+// ---------------------------------------------------------------------------
+// Notificaciones (centro de notificaciones de la app)
+// ---------------------------------------------------------------------------
+
+enum TipoNotificacion { recordatorioToma, tomaOmitida, existenciasBajas, vinculo }
+
+extension TipoNotificacionX on TipoNotificacion {
+  String get label => switch (this) {
+        TipoNotificacion.recordatorioToma => 'Recordatorio de toma',
+        TipoNotificacion.tomaOmitida => 'Toma omitida',
+        TipoNotificacion.existenciasBajas => 'Existencias',
+        TipoNotificacion.vinculo => 'Vínculo de cuidado',
+      };
+}
+
+enum EstadoNotificacion { enviada, leida }
+
+extension EstadoNotificacionX on EstadoNotificacion {
+  String get label => switch (this) {
+        EstadoNotificacion.enviada => 'Sin leer',
+        EstadoNotificacion.leida => 'Leída',
+      };
+}
+
+/// Registro de un aviso dirigido a una persona: canal, fecha de envío, estado
+/// y el elemento relacionado (toma/medicamento, existencia o vínculo).
+class Notificacion {
+  final String id, destinatarioEmail;
+  final TipoNotificacion tipo;
+  final CanalNotificacion canal;
+  final DateTime fechaEnvio;
+  EstadoNotificacion estado;
+  final String titulo, cuerpo;
+
+  /// 'medicamento' o 'vinculo', y el id del objeto relacionado.
+  final String? referenciaTipo, referenciaId;
+
+  /// Paciente al que se refiere el aviso (puede ser distinto del destinatario).
+  final String? pacienteEmail;
+
+  /// Evita crear dos veces el mismo aviso (por ejemplo, una dosis del día).
+  final String? clave;
+
+  Notificacion({
+    required this.id,
+    required this.destinatarioEmail,
+    required this.tipo,
+    required this.fechaEnvio,
+    required this.titulo,
+    required this.cuerpo,
+    this.canal = CanalNotificacion.enApp,
+    this.estado = EstadoNotificacion.enviada,
+    this.referenciaTipo,
+    this.referenciaId,
+    this.pacienteEmail,
+    this.clave,
+  });
+
+  bool get leida => estado == EstadoNotificacion.leida;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'destinatarioEmail': destinatarioEmail,
+        'tipo': tipo.name,
+        'canal': canal.name,
+        'fechaEnvio': fechaEnvio.toIso8601String(),
+        'estado': estado.name,
+        'titulo': titulo,
+        'cuerpo': cuerpo,
+        'referenciaTipo': referenciaTipo,
+        'referenciaId': referenciaId,
+        'pacienteEmail': pacienteEmail,
+        'clave': clave,
+      };
+
+  factory Notificacion.fromJson(Map<String, dynamic> j) => Notificacion(
+        id: j['id'],
+        destinatarioEmail: j['destinatarioEmail'],
+        tipo: _porNombre(
+            TipoNotificacion.values, j['tipo'], TipoNotificacion.recordatorioToma),
+        canal: _porNombre(
+            CanalNotificacion.values, j['canal'], CanalNotificacion.enApp),
+        fechaEnvio: DateTime.parse(j['fechaEnvio']),
+        estado: _porNombre(
+            EstadoNotificacion.values, j['estado'], EstadoNotificacion.enviada),
+        titulo: j['titulo'] ?? '',
+        cuerpo: j['cuerpo'] ?? '',
+        referenciaTipo: j['referenciaTipo'] as String?,
+        referenciaId: j['referenciaId'] as String?,
+        pacienteEmail: j['pacienteEmail'] as String?,
+        clave: j['clave'] as String?,
       );
 }
 
@@ -646,6 +773,8 @@ enum AccionBitacora {
   inicioSesion,
   cierreSesion,
   cambioPassword,
+  pinConfigurado,
+  pinEliminado,
   perfilActualizado,
   consentimientoOtorgado,
   consentimientoRetirado,
@@ -671,7 +800,6 @@ enum AccionBitacora {
   configuracionModificada,
   datosExportados,
   cuentaEliminada,
-  estadoCuentaCambiado,
 }
 
 extension AccionBitacoraX on AccionBitacora {
@@ -680,6 +808,8 @@ extension AccionBitacoraX on AccionBitacora {
         AccionBitacora.inicioSesion => 'Inicio de sesión',
         AccionBitacora.cierreSesion => 'Cierre de sesión',
         AccionBitacora.cambioPassword => 'Cambio de contraseña',
+        AccionBitacora.pinConfigurado => 'PIN de acceso configurado',
+        AccionBitacora.pinEliminado => 'PIN de acceso eliminado',
         AccionBitacora.perfilActualizado => 'Perfil actualizado',
         AccionBitacora.consentimientoOtorgado => 'Consentimiento otorgado',
         AccionBitacora.consentimientoRetirado => 'Consentimiento retirado',
@@ -705,7 +835,6 @@ extension AccionBitacoraX on AccionBitacora {
         AccionBitacora.configuracionModificada => 'Configuración modificada',
         AccionBitacora.datosExportados => 'Datos exportados',
         AccionBitacora.cuentaEliminada => 'Cuenta eliminada',
-        AccionBitacora.estadoCuentaCambiado => 'Estado de cuenta cambiado',
       };
 
   String get categoria => switch (this) {
@@ -713,8 +842,9 @@ extension AccionBitacoraX on AccionBitacora {
         AccionBitacora.inicioSesion ||
         AccionBitacora.cierreSesion ||
         AccionBitacora.cambioPassword ||
+        AccionBitacora.pinConfigurado ||
+        AccionBitacora.pinEliminado ||
         AccionBitacora.perfilActualizado ||
-        AccionBitacora.estadoCuentaCambiado ||
         AccionBitacora.configuracionModificada =>
           'Cuenta',
         AccionBitacora.medicamentoCreado ||

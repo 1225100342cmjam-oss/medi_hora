@@ -1,0 +1,80 @@
+digraph G {
+  rankdir=LR; splines=true; nodesep=0.5; ranksep=0.9; fontname="Helvetica";
+  node [shape=plain fontname="Helvetica" fontsize=11];
+  edge [fontname="Helvetica" fontsize=10 color="#1565C0" fontcolor="#123E73" arrowhead=none];
+
+  Usuario [label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="3" bgcolor="#E8F1FC">
+    <tr><td bgcolor="#1565C0"><font color="white"><b>Usuario (AppUser)</b></font></td></tr>
+    <tr><td align="left">email (id) · nombre · telefono</td></tr>
+    <tr><td align="left">fechaNacimiento (edad calculada)</td></tr>
+    <tr><td align="left">rol: paciente | cuidador</td></tr>
+    <tr><td align="left">estado: activa | inactiva | suspendida</td></tr>
+    <tr><td align="left">passwordHash + sal · pinHash + sal</td></tr></table>>];
+
+  Consent [label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="3" bgcolor="#E8F1FC">
+    <tr><td bgcolor="#1565C0"><font color="white"><b>Consentimiento</b></font></td></tr>
+    <tr><td align="left">tipo: datos de salud | compartir</td></tr>
+    <tr><td align="left">version · aceptadoEn · revocadoEn</td></tr></table>>];
+
+  Config [label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="3" bgcolor="#E8F1FC">
+    <tr><td bgcolor="#1565C0"><font color="white"><b>ConfiguracionGeneral</b></font></td></tr>
+    <tr><td align="left">minutosPosposicion · umbralExistenciasBajas</td></tr>
+    <tr><td align="left">zonaHoraria · canales · alertas</td></tr>
+    <tr><td align="left">escalaTexto · altoContraste</td></tr>
+    <tr><td align="left">bloqueoSegundos · biometria</td></tr></table>>];
+
+  Vinculo [label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="3" bgcolor="#FFF4E5">
+    <tr><td bgcolor="#8A4B08"><font color="white"><b>VinculoDeCuidado (Cuidador)</b></font></td></tr>
+    <tr><td align="left">pacienteEmail · cuidadorEmail</td></tr>
+    <tr><td align="left">estado: pendiente | activo | rechazado | revocado</td></tr>
+    <tr><td align="left">permisos (5) · fechaInicio · fechaRevocacion</td></tr></table>>];
+
+  Med [label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="3" bgcolor="#E8F1FC">
+    <tr><td bgcolor="#1565C0"><font color="white"><b>Medicamento</b></font></td></tr>
+    <tr><td align="left">id · nombre · dosis · info</td></tr>
+    <tr><td align="left">pacienteEmail (propietario)</td></tr>
+    <tr><td align="left">activo (archivado) · cantidadPorToma</td></tr>
+    <tr><td align="left">creadoPor · actualizadoPor/En</td></tr></table>>];
+
+  Rec [label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="3" bgcolor="#E8F1FC">
+    <tr><td bgcolor="#1565C0"><font color="white"><b>Recordatorio</b></font></td></tr>
+    <tr><td align="left">medId · hora HH:mm</td></tr>
+    <tr><td align="left">dias (Lun..Dom) · fechaInicio · fechaFin</td></tr>
+    <tr><td align="left">activo (pausa)</td></tr></table>>];
+
+  Toma [label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="3" bgcolor="#E8F1FC">
+    <tr><td bgcolor="#1565C0"><font color="white"><b>Toma</b></font></td></tr>
+    <tr><td align="left">medId · recordatorioId · pacienteEmail</td></tr>
+    <tr><td align="left">estado: tomada | omitida</td></tr>
+    <tr><td align="left">programadaPara · fecha (registro)</td></tr>
+    <tr><td align="left">registradaPor · tardia · nota</td></tr></table>>];
+
+  Exist [label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="3" bgcolor="#E8F1FC">
+    <tr><td bgcolor="#1565C0"><font color="white"><b>Existencia</b></font></td></tr>
+    <tr><td align="left">medId → unidades disponibles</td></tr>
+    <tr><td align="left">estado CALCULADO: normal | bajo | agotado</td></tr></table>>];
+
+  Notif [label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="3" bgcolor="#E8F1FC">
+    <tr><td bgcolor="#1565C0"><font color="white"><b>Notificacion</b></font></td></tr>
+    <tr><td align="left">destinatarioEmail · tipo · canal</td></tr>
+    <tr><td align="left">fechaEnvio · estado (sin leer | leída)</td></tr>
+    <tr><td align="left">referencia (medicamento | vínculo)</td></tr></table>>];
+
+  Bit [label=<<table border="1" cellborder="0" cellspacing="0" cellpadding="3" bgcolor="#EEEEEE">
+    <tr><td bgcolor="#444444"><font color="white"><b>EntradaBitacora (solo se agrega)</b></font></td></tr>
+    <tr><td align="left">actor · paciente · accion</td></tr>
+    <tr><td align="left">tipoObjeto · objetoId · detalle · fecha</td></tr>
+    <tr><td align="left">hashPrevio → hash (cadena de integridad)</td></tr></table>>];
+
+  Usuario -> Consent [label="1 — N" taillabel="" ];
+  Usuario -> Config  [label="1 — 1"];
+  Usuario -> Med     [label="paciente 1 — N"];
+  Usuario -> Vinculo [label="paciente 1 — N"];
+  Vinculo -> Usuario [label="N — 1 cuidador" style=dashed];
+  Med -> Rec   [label="1 — N"];
+  Med -> Toma  [label="1 — N"];
+  Rec -> Toma  [label="1 — 0..N"];
+  Med -> Exist [label="1 — 0..1"];
+  Usuario -> Notif [label="1 — N"];
+  Usuario -> Bit   [label="1 — N"];
+}
