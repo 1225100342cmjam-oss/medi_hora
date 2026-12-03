@@ -64,7 +64,7 @@ class AppState extends ChangeNotifier {
   List<EntradaBitacora> _bitacora = [];
 
   /// Existencias del botiquín: id de medicamento -> unidades disponibles.
-  Map<String, int> existencias = {};
+  Map<String, double> existencias = {};
   AppUser? current;
 
   /// Alarmas del sistema (notificaciones locales). `null` en pruebas o en
@@ -128,8 +128,17 @@ class AppState extends ChangeNotifier {
         (await l('bitacora')).map((e) => EntradaBitacora.fromJson(e)).toList();
 
     final ex = jsonDecode(await _store.read('existencias') ?? '{}')
-        as Map<String, dynamic>;
-    existencias = ex.map((k, v) => MapEntry(k, (v as num).toInt()));
+      as Map<String, dynamic>;
+    existencias = ex.map((k, v) => MapEntry(k, (v as num).toDouble()));
+
+    // Migración: medicinas antiguas con la caja guardada solo en `info`.
+    final patronCaja =
+        RegExp(r'^Tabletas por caja: (\d+)\s*$', multiLine: true);
+    for (final m in meds) {
+      if (existencias.containsKey(m.id)) continue;
+      final r = patronCaja.firstMatch(m.info);
+      if (r != null) existencias[m.id] = double.parse(r.group(1)!);
+    }
 
     final cfg =
         jsonDecode(await _store.read('configs') ?? '{}') as Map<String, dynamic>;
@@ -738,7 +747,7 @@ class AppState extends ChangeNotifier {
     final titulo = agotado ? 'Medicamento agotado' : 'Existencias bajas';
     final cuerpo = agotado
         ? '${m.nombre} se agotó. Revisa tu botiquín.'
-        : 'Quedan ${existenciaDe(m.id)} unidades de ${m.nombre}.';
+        : 'Quedan ${formatoUnidades(existenciaDe(m.id))} unidades de ${m.nombre}.';
 
     final destinatarios = <String>{
       m.pacienteEmail,
@@ -1282,9 +1291,9 @@ class AppState extends ChangeNotifier {
     m.hora = (act.isNotEmpty ? act.first : l.first).hora;
   }
 
-  void addMed(String nombre, String dosis, String hora, String info,
+    void addMed(String nombre, String dosis, String hora, String info,
       String pacienteEmail,
-      {int cantidadPorToma = 1}) {
+      {double cantidadPorToma = 1, double? tabletasCaja}) {
     _exigir(pacienteEmail, Permiso.editarMedicamentos);
     final horaNorm = Recordatorio.normalizarHora(hora);
     final m = Medicamento(
@@ -1294,12 +1303,22 @@ class AppState extends ChangeNotifier {
       hora: horaNorm ?? hora,
       info: info.trim(),
       pacienteEmail: pacienteEmail,
-      cantidadPorToma: cantidadPorToma < 1 ? 1 : cantidadPorToma,
+      cantidadPorToma:
+          cantidadPorToma <= 0 ? 1.0 : redondearUnidades(cantidadPorToma),
       creadoPor: current!.email,
     );
     meds.add(m);
-    // El horario inicial se guarda como un recordatorio diario; se puede
-    // ajustar o ampliar desde la pantalla de Recordatorios.
+
+    // Las existencias del botiquín arrancan con las tabletas de la caja.
+    if (tabletasCaja != null && tabletasCaja > 0) {
+      existencias[m.id] = redondearUnidades(tabletasCaja);
+      _log(AccionBitacora.existenciaAjustada,
+          paciente: pacienteEmail,
+          tipoObjeto: 'medicamento',
+          objetoId: m.id,
+          detalle: '0 → ${formatoUnidades(tabletasCaja)} unidades (caja nueva)');
+    }
+
     if (horaNorm != null) {
       recordatorios.add(Recordatorio(
         id: _id(),
@@ -1317,12 +1336,19 @@ class AppState extends ChangeNotifier {
     _changed();
   }
 
-  void updateMed(Medicamento m, String nombre, String dosis, String hora,
-      String info) {
+   void updateMed(Medicamento m, String nombre, String dosis, String hora,
+      String info,
+      {double? tabletasCaja}) {
     _exigir(m.pacienteEmail, Permiso.editarMedicamentos);
     m.nombre = nombre.trim();
     m.dosis = dosis.trim();
     m.info = info.trim();
+
+    if (!existencias.containsKey(m.id) &&
+        tabletasCaja != null &&
+        tabletasCaja > 0) {
+      existencias[m.id] = redondearUnidades(tabletasCaja);
+    }
 
     // La hora del formulario solo edita el horario cuando el medicamento
     // tiene un único recordatorio; con varios se gestionan en Recordatorios.
@@ -1350,9 +1376,9 @@ class AppState extends ChangeNotifier {
   bool tieneVariosHorarios(Medicamento m) =>
       recordatorios.where((r) => r.medId == m.id).length > 1;
 
-  void updateCantidadPorToma(Medicamento m, int cantidad) {
+    void updateCantidadPorToma(Medicamento m, double cantidad) {
     _exigir(m.pacienteEmail, Permiso.editarMedicamentos);
-    m.cantidadPorToma = cantidad < 1 ? 1 : cantidad;
+    m.cantidadPorToma = cantidad <= 0 ? 1.0 : redondearUnidades(cantidad);
     m.actualizadoPor = current!.email;
     m.actualizadoEn = DateTime.now();
     _changed();
@@ -1618,11 +1644,11 @@ class AppState extends ChangeNotifier {
       tardia: tardia,
     ));
 
-    final estadoAntes = estadoExistencia(m);
+        final estadoAntes = estadoExistencia(m);
     if (existencias.containsKey(m.id)) {
-      final actual = existencias[m.id]!;
-      existencias[m.id] =
-          (actual - m.cantidadPorToma) < 0 ? 0 : actual - m.cantidadPorToma;
+      final nuevo =
+          redondearUnidades(existencias[m.id]! - m.cantidadPorToma);
+      existencias[m.id] = nuevo < 0 ? 0.0 : nuevo;
     }
     _alertaExistencias(m, estadoAntes);
 
@@ -1653,7 +1679,8 @@ class AppState extends ChangeNotifier {
     final quitar = candidatas.first;
     tomas.removeWhere((t) => t.id == quitar.id);
     if (existencias.containsKey(m.id)) {
-      existencias[m.id] = existencias[m.id]! + m.cantidadPorToma;
+      existencias[m.id] =
+          redondearUnidades(existencias[m.id]! + m.cantidadPorToma);
     }
     _log(AccionBitacora.tomaCorregida,
         paciente: m.pacienteEmail,
@@ -1714,11 +1741,9 @@ class AppState extends ChangeNotifier {
   }
 
   // ---------- Botiquín ----------
-  int existenciaDe(String medId) => existencias[medId] ?? 0;
+    double existenciaDe(String medId) => existencias[medId] ?? 0.0;
 
-  /// Ajuste manual del inventario (por ejemplo, al surtir). El estado
-  /// (normal, bajo, agotado) siempre se calcula con [estadoExistencia].
-  String? setExistencia(String medId, int cantidad) {
+  String? setExistencia(String medId, double cantidad) {
     Medicamento? m;
     for (final x in meds) {
       if (x.id == medId) m = x;
@@ -1730,13 +1755,14 @@ class AppState extends ChangeNotifier {
     final anterior = existencias[medId];
     final estadoAntes =
         anterior == null ? EstadoExistencia.normal : estadoExistencia(m);
-    existencias[medId] = cantidad < 0 ? 0 : cantidad;
+    existencias[medId] = cantidad < 0 ? 0.0 : redondearUnidades(cantidad);
     _alertaExistencias(m, estadoAntes);
     _log(AccionBitacora.existenciaAjustada,
         paciente: m.pacienteEmail,
         tipoObjeto: 'medicamento',
         objetoId: medId,
-        detalle: '${anterior ?? 0} → ${existencias[medId]} unidades');
+        detalle:
+            '${formatoUnidades(anterior ?? 0.0)} → ${formatoUnidades(existencias[medId]!)} unidades');
     _changed();
     return null;
   }

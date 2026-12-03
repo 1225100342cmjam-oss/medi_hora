@@ -195,6 +195,8 @@ class NotificationService implements AlarmaScheduler {
           tz.TZDateTime.from(a.cuando, tz.UTC),
           detalles,
           androidScheduleMode: modo,
+          uiLocalNotificationDateInterpretation:
+            UILocalNotificationDateInterpretation.absoluteTime,
           payload: a.payload,
         );
       }
@@ -231,6 +233,8 @@ class NotificationService implements AlarmaScheduler {
             DateTime.now().add(Duration(seconds: segundos)), tz.UTC),
         _detalles(),
         androidScheduleMode: await _modo(),
+        uiLocalNotificationDateInterpretation:
+          UILocalNotificationDateInterpretation.absoluteTime,
       );
     } catch (_) {}
   }

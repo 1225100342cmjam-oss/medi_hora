@@ -1,7 +1,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-
+import 'package:flutter/services.dart';
 import '../app_state.dart';
 import '../models.dart';
 import '../theme.dart';
@@ -85,8 +85,8 @@ class _NewMedicinaScreenState extends State<NewMedicinaScreen> {
     return notas.isEmpty ? lineaCantidad : '$notas\n$lineaCantidad';
   }
 
-  late final TextEditingController _cantidadPorToma = TextEditingController(
-      text: '${widget.med?.cantidadPorToma ?? 1}');
+   late final TextEditingController _cantidadPorToma = TextEditingController(
+      text: formatoUnidades(widget.med?.cantidadPorToma ?? 1.0));
 
   late String? _paciente = widget.med?.pacienteEmail;
 
@@ -177,6 +177,30 @@ class _NewMedicinaScreenState extends State<NewMedicinaScreen> {
     setState(() => _guardando = true);
 
     try {
+            final porToma = parseUnidades(_cantidadPorToma.text)!;
+      final caja = double.tryParse(_tabletasCaja.text.trim());
+
+      if (_esEdicion) {
+        app.updateMed(
+          widget.med!,
+          _nombre.text.trim(),
+          _dosis.text.trim(),
+          _hora.text,
+          _infoConCantidadCaja(),
+          tabletasCaja: caja,
+        );
+        app.updateCantidadPorToma(widget.med!, porToma);
+      } else {
+        app.addMed(
+          _nombre.text.trim(),
+          _dosis.text.trim(),
+          _hora.text,
+          _infoConCantidadCaja(),
+          emailPaciente,
+          cantidadPorToma: porToma,
+          tabletasCaja: caja,
+        );
+      }
       if (_esEdicion) {
         app.updateMed(
           widget.med!,
@@ -187,7 +211,7 @@ class _NewMedicinaScreenState extends State<NewMedicinaScreen> {
         );
         app.updateCantidadPorToma(
           widget.med!,
-          int.parse(_cantidadPorToma.text.trim()),
+          int.parse(_cantidadPorToma.text.trim()) as double,
         );
       } else {
         app.addMed(
@@ -196,7 +220,7 @@ class _NewMedicinaScreenState extends State<NewMedicinaScreen> {
           _hora.text,
           _infoConCantidadCaja(),
           emailPaciente,
-          cantidadPorToma: int.parse(_cantidadPorToma.text.trim()),
+          cantidadPorToma: double.parse(_cantidadPorToma.text.trim()),
         );
       }
 
@@ -482,22 +506,54 @@ class _NewMedicinaScreenState extends State<NewMedicinaScreen> {
 
                     const SizedBox(height: 20),
 
-                    _etiqueta('Unidades que se descuentan por toma'),
+                                        _etiqueta('Cantidad por toma (tabletas)'),
                     const SizedBox(height: 8),
                     TextFormField(
                       controller: _cantidadPorToma,
-                      keyboardType: TextInputType.number,
+                      keyboardType: TextInputType.text,
                       textInputAction: TextInputAction.next,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.allow(
+                            RegExp(r'[0-9 /.,¼½¾]')),
+                      ],
+                      onChanged: (_) => setState(() {}),
                       validator: (valor) {
-                        final n = int.tryParse((valor ?? '').trim());
-                        if (n == null || n < 1 || n > 99) {
-                          return 'Escribe un número entre 1 y 99';
+                        final n = parseUnidades(valor);
+                        if (n == null || n <= 0 || n > 99) {
+                          return 'Ej. 1, 1/2, 1/4 o 1 1/2';
                         }
                         return null;
                       },
                       decoration: _decoracion(
-                        'Ej. 1',
+                        'Ej. 1, 1/2, 1/4, 1 1/2',
                         Icons.remove_circle_outline_rounded,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (final op in const ['¼', '½', '¾', '1', '1½', '2'])
+                          ChoiceChip(
+                            label: Text(op),
+                            selected: parseUnidades(_cantidadPorToma.text) ==
+                                parseUnidades(op),
+                            selectedColor: kPrimarioClaro,
+                            onSelected: (_) =>
+                                setState(() => _cantidadPorToma.text = op),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Es lo que se descuenta del botiquín en cada toma. '
+                      'Captura lo que indica tu receta (por ejemplo, ¼ de '
+                      'tableta); MediHora no sugiere ni cambia dosis.',
+                      style: TextStyle(
+                        color: kTextoSecundario,
+                        fontSize: 12,
+                        height: 1.35,
                       ),
                     ),
                     const SizedBox(height: 6),

@@ -205,15 +205,12 @@ class MedTile extends StatelessWidget {
                     ),
                   ),
 
-                  const SizedBox(height: 4),
-
+                                    const SizedBox(height: 2),
                   Text(
-                    med.dosis,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+                    'Toma: ${formatoUnidades(med.cantidadPorToma)} tableta(s)',
                     style: const TextStyle(
                       color: kTextoSecundario,
-                      fontSize: 13,
+                      fontSize: 12,
                     ),
                   ),
 

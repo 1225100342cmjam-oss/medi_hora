@@ -209,7 +209,60 @@ class AppUser {
     );
   }
 }
+/// Redondea a milésimas para evitar errores de punto flotante.
+double redondearUnidades(double v) => (v * 1000).round() / 1000;
 
+/// Convierte "1/4", "1 1/2", "0.25", "0,5", "¼", "1½" a número.
+/// Devuelve null si el texto no es válido.
+double? parseUnidades(String? texto) {
+  var t = (texto ?? '').trim().replaceAll(',', '.');
+  t = t
+      .replaceAll('¼', ' 1/4')
+      .replaceAll('½', ' 1/2')
+      .replaceAll('¾', ' 3/4')
+      .trim();
+  if (t.isEmpty) return null;
+
+  double? fraccion(String s) {
+    final p = s.split('/');
+    if (p.length != 2) return null;
+    final a = double.tryParse(p[0].trim());
+    final b = double.tryParse(p[1].trim());
+    if (a == null || b == null || b == 0) return null;
+    return a / b;
+  }
+
+  final partes = t.split(RegExp(r'\s+'));
+  double? total;
+  if (partes.length == 1) {
+    total = partes[0].contains('/')
+        ? fraccion(partes[0])
+        : double.tryParse(partes[0]);
+  } else if (partes.length == 2 &&
+      !partes[0].contains('/') &&
+      partes[1].contains('/')) {
+    final entero = double.tryParse(partes[0]);
+    final fr = fraccion(partes[1]);
+    total = (entero == null || fr == null) ? null : entero + fr;
+  }
+  if (total == null || total.isNaN || total.isInfinite) return null;
+  return redondearUnidades(total);
+}
+
+/// 0.25 -> "¼", 1.5 -> "1½", 20 -> "20".
+String formatoUnidades(double valor) {
+  final v = redondearUnidades(valor);
+  final entero = v.floor();
+  final resto = redondearUnidades(v - entero);
+  if (resto == 0) return '$entero';
+  final fr = {0.25: '¼', 0.5: '½', 0.75: '¾'};
+  final s = fr[resto];
+  if (s != null) return entero == 0 ? s : '$entero$s';
+  return v
+      .toStringAsFixed(3)
+      .replaceFirst(RegExp(r'0+$'), '')
+      .replaceFirst(RegExp(r'\.$'), '');
+}
 // ---------------------------------------------------------------------------
 // Medicamento
 // ---------------------------------------------------------------------------
@@ -222,9 +275,8 @@ class Medicamento {
   /// lugar de eliminarse.
   bool activo;
 
-  /// Unidades que se descuentan de la existencia por cada toma registrada.
-  /// La define la persona usuaria; la app no infiere dosis.
-  int cantidadPorToma;
+  
+  double cantidadPorToma;
 
   String? creadoPor, actualizadoPor;
   DateTime? actualizadoEn;
@@ -237,7 +289,7 @@ class Medicamento {
     required this.info,
     required this.pacienteEmail,
     this.activo = true,
-    this.cantidadPorToma = 1,
+    this.cantidadPorToma = 1.0,
     this.creadoPor,
     this.actualizadoPor,
     this.actualizadoEn,
@@ -265,7 +317,7 @@ class Medicamento {
         info: j['info'] ?? '',
         pacienteEmail: j['pacienteEmail'],
         activo: j['activo'] != false,
-        cantidadPorToma: (j['cantidadPorToma'] as num?)?.toInt() ?? 1,
+        cantidadPorToma: (j['cantidadPorToma'] as num?)?.toDouble() ?? 1.0,
         creadoPor: (j['creadoPor'] as String?) ?? j['pacienteEmail'],
         actualizadoPor: j['actualizadoPor'] as String?,
         actualizadoEn: j['actualizadoEn'] != null

@@ -17,11 +17,11 @@ class _BotiquinScreenState extends State<BotiquinScreen> {
   String filtro = 'Todos';
 
   // Las existencias viven en AppState para que se conserven y persistan.
-  int cantidadDe(Medicamento medicamento) {
+    double cantidadDe(Medicamento medicamento) {
     return context.read<AppState>().existenciaDe(medicamento.id);
   }
 
-  void cambiarCantidad(Medicamento medicamento, int cantidad) {
+  void cambiarCantidad(Medicamento medicamento, double cantidad) {
     final err =
         context.read<AppState>().setExistencia(medicamento.id, cantidad);
     if (err != null) {
@@ -33,7 +33,7 @@ class _BotiquinScreenState extends State<BotiquinScreen> {
 
   void mostrarEditor(Medicamento medicamento) {
     final controlador = TextEditingController(
-      text: cantidadDe(medicamento).toString(),
+      text: formatoUnidades(cantidadDe(medicamento)),
     );
 
     showDialog(
@@ -42,7 +42,7 @@ class _BotiquinScreenState extends State<BotiquinScreen> {
         title: Text('Existencias de ${medicamento.nombre}'),
         content: TextField(
           controller: controlador,
-          keyboardType: TextInputType.number,
+          keyboardType: TextInputType.text,
           decoration: const InputDecoration(
             labelText: 'Cantidad disponible',
             hintText: 'Ej. 20',
@@ -59,7 +59,7 @@ class _BotiquinScreenState extends State<BotiquinScreen> {
               backgroundColor: kPrimario,
             ),
             onPressed: () {
-              final cantidad = int.tryParse(controlador.text);
+              final cantidad = parseUnidades(controlador.text);
 
               if (cantidad == null || cantidad < 0) {
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -431,16 +431,16 @@ class _BotiquinScreenState extends State<BotiquinScreen> {
               ),
               IconButton(
                 tooltip: 'Restar una unidad',
-                onPressed: cantidad > 0
+                                onPressed: cantidad > 0
                     ? () => cambiarCantidad(
                           medicamento,
-                          cantidad - 1,
+                          (cantidad - 1) < 0 ? 0.0 : cantidad - 1,
                         )
                     : null,
                 icon: const Icon(Icons.remove_circle_outline),
               ),
-              Text(
-                '$cantidad',
+                Text(
+                formatoUnidades(cantidad),
                 style: const TextStyle(
                   color: kOscuro,
                   fontSize: 20,
