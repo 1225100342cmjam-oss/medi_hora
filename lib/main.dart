@@ -7,11 +7,16 @@ import 'notification_service.dart';
 import 'screens/bloqueo_screen.dart';
 import 'screens/splash_screen.dart';
 import 'theme.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'firebase_options.dart';
+
+
 
 final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   final state = AppState();
   await state.load();
 

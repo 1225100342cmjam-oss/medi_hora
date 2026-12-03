@@ -2,12 +2,14 @@ import 'dart:convert';
 import 'catalogo_medicamentos.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
+import 'sync_service.dart';
 import 'alarm_scheduler.dart';
 import 'biometria.dart';
 import 'models.dart';
 import 'secure_store.dart';
 import 'security.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 bool mismoDia(DateTime a, DateTime b) =>
     a.year == b.year && a.month == b.month && a.day == b.day;
@@ -96,6 +98,7 @@ class AppState extends ChangeNotifier {
   // ---------- Persistencia ----------
   Future<void> load() async {
     await _migrarDesdePreferencias();
+    SyncService? sync;
 
     Future<List<dynamic>> l(String k) async =>
         jsonDecode(await _store.read(k) ?? '[]') as List;
@@ -260,13 +263,120 @@ class AppState extends ChangeNotifier {
   /// o en pruebas).
   Future<void> esperarGuardado() => _guardando;
 
-  void _changed() {
+    void _changed() {
     _sincronizarVencidas();
     _guardar();
     notifyListeners();
     reprogramarAlarmas();
+    sync?.empujar(_docsSincronizables());
   }
 
+    Set<String> _pacientesSync() {
+    final u = current;
+    if (u == null) return {};
+    return {
+      if (u.rol == Rol.paciente) u.email,
+      for (final c in cuidadores)
+        if (c.cuidadorEmail == u.email && c.estado == EstadoVinculo.activo)
+          c.pacienteEmail,
+    };
+  }
+
+  Map<String, Map<String, dynamic>> _docsSincronizables() {
+    final u = current;
+    if (u == null) return {};
+    final pac = _pacientesSync();
+    final d = <String, Map<String, dynamic>>{};
+
+    for (final m in meds.where((m) => pac.contains(m.pacienteEmail))) {
+      d['patients/${m.pacienteEmail}/meds/${m.id}'] = m.toJson();
+    }
+    for (final r in recordatorios.where((r) => pac.contains(r.pacienteEmail))) {
+      d['patients/${r.pacienteEmail}/recordatorios/${r.id}'] = r.toJson();
+    }
+    for (final t in tomas.where((t) => pac.contains(t.pacienteEmail))) {
+      d['patients/${t.pacienteEmail}/tomas/${t.id}'] = t.toJson();
+    }
+    final dueno = {for (final m in meds) m.id: m.pacienteEmail};
+    for (final e in existencias.entries) {
+      final p = dueno[e.key];
+      if (p != null && pac.contains(p)) {
+        d['patients/$p/existencias/${e.key}'] = {'id': e.key, 'cantidad': e.value};
+      }
+    }
+    if (u.rol == Rol.paciente) {
+      d['patients/${u.email}/config/general'] = configDe(u.email).toJson();
+    }
+    for (final c in cuidadores) {
+      if (c.pacienteEmail == u.email || c.cuidadorEmail == u.email) {
+        d['vinculos/${c.pacienteEmail}_${c.cuidadorEmail ?? c.id}'] = c.toJson();
+      }
+    }
+    for (final n in notificaciones) {
+      if (n.destinatarioEmail != u.email) {
+        d['notificaciones/${n.id}'] = {...n.toJson(), 'creadaPor': u.email};
+      }
+    }
+    return d;
+  }
+
+  /// Datos que llegaron del servidor. No vuelven a subirse.
+  void aplicarRemoto(String col, String clave, List<Map<String, dynamic>> docs) {
+    final yo = current?.email;
+    switch (col) {
+      case 'meds':
+        meds.removeWhere((m) => m.pacienteEmail == clave);
+        meds.addAll(docs.map(Medicamento.fromJson));
+      case 'recordatorios':
+        recordatorios.removeWhere((r) => r.pacienteEmail == clave);
+        recordatorios.addAll(docs.map(Recordatorio.fromJson));
+      case 'tomas':
+        tomas.removeWhere((t) => t.pacienteEmail == clave);
+        tomas.addAll(docs.map(Toma.fromJson));
+      case 'existencias':
+        final propios =
+            meds.where((m) => m.pacienteEmail == clave).map((m) => m.id).toSet();
+        existencias.removeWhere((k, _) => propios.contains(k));
+        for (final x in docs) {
+          existencias[x['id'] as String] = (x['cantidad'] as num).toDouble();
+        }
+      case 'config':
+        if (docs.isNotEmpty) {
+          _configs[clave] = ConfiguracionGeneral.fromJson(docs.first);
+        }
+      case 'vinculos_paciente':
+        cuidadores.removeWhere((c) => c.pacienteEmail == clave);
+        cuidadores.addAll(docs.map(Cuidador.fromJson));
+      case 'vinculos_cuidador':
+        cuidadores.removeWhere(
+            (c) => c.cuidadorEmail == clave && c.pacienteEmail != clave);
+        cuidadores.addAll(docs.map(Cuidador.fromJson));
+      case 'notificaciones':
+        final ids = notificaciones.map((n) => n.id).toSet();
+        for (final x in docs) {
+          if (!ids.contains(x['id'])) notificaciones.add(Notificacion.fromJson(x));
+        }
+    }
+    if (yo == null) return;
+    _guardar();
+    sync?.alinear(_docsSincronizables());
+    sync?.reconciliar(_pacientesSync());
+    notifyListeners();
+    reprogramarAlarmas();
+  }
+
+  /// Llamar justo después de iniciar sesión.
+  Future<void> iniciarNube() async {
+    final u = current;
+    if (u == null || sync == null) return;
+    sync!.iniciar(u.email);
+    sync!.reconciliar(_pacientesSync());
+    sync!.empujar(_docsSincronizables());   // sube lo que ya había en este teléfono
+    await sync!.registrarToken(u.email,
+        alPrimerPlano: (t, c) => alarmas?.avisarAhora(t, c));
+    await sync!.publicarPreferencias(u.email,
+        ocultar: configDe(u.email).ocultarMedicamentoEnBloqueo);
+  }
   // ---------- Alarmas del sistema ----------
   Future<void> _programando = Future.value();
 
@@ -473,7 +583,23 @@ class AppState extends ChangeNotifier {
     if (users.any((u) => u.email == email)) {
       return 'Ese correo ya está registrado';
     }
-
+  try {
+  final cred = await FirebaseAuth.instance
+      .createUserWithEmailAndPassword(email: email, password: password);
+  await cred.user?.sendEmailVerification();
+  await FirebaseFirestore.instance.doc('users/$email').set({
+    'nombre': nombre,
+    'email': email,
+    'telefono': telefono,
+    'fechaNacimiento': fechaNacimiento.toIso8601String(),
+    'rol': rol.name,
+    'estado': EstadoCuenta.activa.name,
+  });
+} on FirebaseAuthException catch (e) {
+  return e.code == 'email-already-in-use'
+      ? 'Ese correo ya está registrado'
+      : 'No se pudo crear la cuenta (${e.code})';
+}
     final u = AppUser(
       nombre: nombre.trim(),
       email: email,
@@ -521,62 +647,56 @@ class AppState extends ChangeNotifier {
   }
 
   Future<String?> login(String email, String pass) async {
-    email = email.trim().toLowerCase();
-    final registro = _intentos.putIfAbsent(email, () => _Intentos());
-    final hasta = registro.bloqueadoHasta;
-    if (hasta != null && DateTime.now().isBefore(hasta)) {
-      return 'Demasiados intentos. Intenta de nuevo en unos minutos.';
+  email = email.trim().toLowerCase();
+  try {
+    final cred = await FirebaseAuth.instance
+        .signInWithEmailAndPassword(email: email, password: pass);
+    if (cred.user?.emailVerified != true) {
+      await cred.user?.sendEmailVerification();
+      await FirebaseAuth.instance.signOut();
+      return 'Verifica tu correo (te reenviamos el enlace) y vuelve a entrar.';
     }
-
-    AppUser? u;
-    for (final x in users) {
-      if (x.email == email) u = x;
-    }
-
-    // Se calcula el hash aunque el usuario no exista para no revelar qué
-    // correos están registrados por el tiempo de respuesta.
-    final sal = u?.passwordSalt.isNotEmpty == true
-        ? u!.passwordSalt
-        : Seguridad.nuevaSal();
-    final iter = (u?.passwordIter ?? 0) > 0
-        ? u!.passwordIter
-        : Seguridad.iteraciones;
-    final calculado = await Seguridad.hash(pass, sal, iter);
-    final usuario = u;
-    final ok = usuario != null &&
-        usuario.passwordHash.isNotEmpty &&
-        Seguridad.iguales(calculado, usuario.passwordHash);
-
-    if (!ok) {
-      registro.fallos++;
-      if (registro.fallos >= _maxIntentos) {
-        registro.fallos = 0;
-        registro.bloqueadoHasta = DateTime.now().add(_bloqueo);
-      }
-      return 'Correo o contraseña incorrectos';
-    }
-
-    registro
-      ..fallos = 0
-      ..bloqueadoHasta = null;
-
-    if (usuario.estado != EstadoCuenta.activa) {
-      return _mensajeEstado(usuario.estado);
-    }
-
-    current = usuario;
-    bloqueada = false;
-    _log(AccionBitacora.inicioSesion,
-        paciente: usuario.rol == Rol.paciente ? usuario.email : null);
-    _changed();
-    return null;
+  } on FirebaseAuthException catch (e) {
+    return switch (e.code) {
+      'wrong-password' || 'invalid-credential' || 'user-not-found' =>
+        'Correo o contraseña incorrectos',
+      'too-many-requests' => 'Demasiados intentos. Intenta más tarde.',
+      _ => 'No se pudo iniciar sesión (${e.code})',
+    };
   }
+
+  AppUser? u;
+  for (final x in users) {
+    if (x.email == email) u = x;
+  }
+  // Teléfono nuevo: reconstruye el perfil desde la nube.
+  if (u == null) {
+    final perfil = await FirebaseFirestore.instance.doc('users/$email').get();
+    if (perfil.exists) {
+      u = AppUser.fromJson(perfil.data()!);
+      users.add(u);
+    }
+  }
+  if (u == null) return 'No se encontró tu perfil.';
+  if (u.estado != EstadoCuenta.activa) return _mensajeEstado(u.estado);
+
+  current = u;
+  bloqueada = false;
+  _log(AccionBitacora.inicioSesion,
+      paciente: u.rol == Rol.paciente ? u.email : null);
+  _changed();
+  await iniciarNube();
+  return null;
+}
 
   void logout() {
     if (current != null) {
       _log(AccionBitacora.cierreSesion,
           paciente: current!.rol == Rol.paciente ? current!.email : null);
     }
+        final email = current?.email;
+    sync?.detener();
+    if (email != null) sync?.quitarToken(email);   // el siguiente usuario del teléfono no recibe tus avisos
     current = null;
     bloqueada = false;
     _changed();
@@ -982,6 +1102,7 @@ class AppState extends ChangeNotifier {
     _log(AccionBitacora.configuracionModificada,
         paciente: u.rol == Rol.paciente ? u.email : null);
     _changed();
+    sync?.publicarPreferencias(u.email, ocultar: nueva.ocultarMedicamentoEnBloqueo);
   }
 
   // ---------- Consultas ----------

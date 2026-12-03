@@ -1,0 +1,70 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    function auth() { return request.auth != null; }
+    function verificado() { return auth() && request.auth.token.email_verified == true; }
+    function yo() { return request.auth.token.email.lower(); }
+    function esPaciente(p) { return verificado() && yo() == p; }
+
+    function vinculoDoc(p) {
+      return get(/databases/$(db)/documents/vinculos/$(p + '_' + yo())).data;
+    }
+    function vinculado(p) {
+      return verificado()
+        && exists(/databases/$(db)/documents/vinculos/$(p + '_' + yo()))
+        && vinculoDoc(p).estado == 'activo';
+    }
+    function conPermiso(p, perm) { return vinculado(p) && (perm in vinculoDoc(p).permisos); }
+
+    match /users/{email} {
+      allow read, write: if auth() && yo() == email;
+    }
+
+    match /patients/{p}/meds/{id} {
+      allow read: if esPaciente(p) || conPermiso(p, 'consultarTomas');
+      allow write: if esPaciente(p) || conPermiso(p, 'editarMedicamentos');
+    }
+    match /patients/{p}/recordatorios/{id} {
+      allow read: if esPaciente(p) || conPermiso(p, 'consultarTomas');
+      allow write: if esPaciente(p) || conPermiso(p, 'editarMedicamentos');
+    }
+    match /patients/{p}/tomas/{id} {
+      allow read: if esPaciente(p) || conPermiso(p, 'consultarTomas');
+      allow write: if esPaciente(p) || conPermiso(p, 'registrarTomas');
+    }
+    // registrar una toma también descuenta existencias
+    match /patients/{p}/existencias/{id} {
+      allow read: if esPaciente(p) || conPermiso(p, 'consultarExistencias');
+      allow write: if esPaciente(p) || conPermiso(p, 'editarMedicamentos')
+                   || conPermiso(p, 'registrarTomas');
+    }
+    match /patients/{p}/config/{id} {
+      allow read: if esPaciente(p) || vinculado(p);
+      allow write: if esPaciente(p);
+    }
+
+    // Vínculos: el paciente los administra; el cuidador solo acepta o rechaza.
+    match /vinculos/{id} {
+      allow read: if verificado() &&
+        (resource.data.pacienteEmail == yo() || resource.data.cuidadorEmail == yo());
+      allow create, delete: if verificado() && request.resource.data.pacienteEmail == yo();
+      allow update: if verificado() && (
+        resource.data.pacienteEmail == yo() ||
+        (resource.data.cuidadorEmail == yo() &&
+         request.resource.data.diff(resource.data).affectedKeys()
+           .hasOnly(['estado', 'fechaRevocacion']) &&
+         request.resource.data.estado in ['activo', 'rechazado']));
+    }
+
+    // Avisos: solo se pueden enviar a uno mismo o a alguien vinculado.
+    match /notificaciones/{id} {
+      allow read, delete: if verificado() && resource.data.destinatarioEmail == yo();
+      allow create: if verificado()
+        && request.resource.data.creadaPor == yo()
+        && (request.resource.data.destinatarioEmail == yo()
+            || exists(/databases/$(db)/documents/vinculos/$(request.resource.data.destinatarioEmail + '_' + yo()))
+            || exists(/databases/$(db)/documents/vinculos/$(yo() + '_' + request.resource.data.destinatarioEmail)));
+    }
+  }
+}

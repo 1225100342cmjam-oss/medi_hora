@@ -19,6 +19,10 @@ dependencies:
   flutter_local_notifications: ^18.0.1 # alarmas del sistema
   timezone: ^0.10.0
   local_auth: ^2.3.0
+  firebase_core: ^5.2.0
+  firebase_auth: ^7.1.0
+  cloud_firestore: ^7.2.0
+  firebase_messaging: ^17.1.0
 
 dev_dependencies:
   flutter_test:
