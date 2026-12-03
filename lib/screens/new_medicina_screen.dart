@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import '../app_state.dart';
 import '../models.dart';
 import '../theme.dart';
+import '../catalogo_medicamentos.dart';
+import 'selector_medicamento.dart';
 
 class NewMedicinaScreen extends StatefulWidget {
   final Medicamento? med;
@@ -23,27 +25,22 @@ class _NewMedicinaScreenState extends State<NewMedicinaScreen> {
 
   // Presentaciones comunes para facilitar el registro. No son recomendaciones
   // de tratamiento: la presentación y cantidad deben coincidir con la receta.
-  static const Map<String, List<String>> _presentacionesComunes = {
-    'paracetamol': ['Tableta de 500 mg', 'Tableta de 650 mg', 'Suspensión de 160 mg/5 ml'],
-    'acetaminofen': ['Tableta de 500 mg', 'Tableta de 650 mg', 'Suspensión de 160 mg/5 ml'],
-    'ibuprofeno': ['Tableta de 200 mg', 'Tableta de 400 mg', 'Suspensión de 100 mg/5 ml'],
-    'loratadina': ['Tableta de 10 mg', 'Jarabe de 1 mg/ml'],
-    'cetirizina': ['Tableta de 10 mg', 'Solución de 1 mg/ml'],
-    'omeprazol': ['Cápsula de 20 mg', 'Cápsula de 40 mg'],
-    'amoxicilina': ['Cápsula de 500 mg', 'Suspensión de 250 mg/5 ml', 'Suspensión de 400 mg/5 ml'],
-    'metformina': ['Tableta de 500 mg', 'Tableta de 850 mg', 'Tableta de 1000 mg'],
-    'losartan': ['Tableta de 50 mg', 'Tableta de 100 mg'],
-    'losartán': ['Tableta de 50 mg', 'Tableta de 100 mg'],
-    'naproxeno': ['Tableta de 250 mg', 'Tableta de 500 mg'],
-    'azitromicina': ['Tableta de 500 mg', 'Suspensión de 200 mg/5 ml'],
-  };
+    List<String> get _sugerenciasDosis {
+    final item = buscarExacto(_nombre.text);
+    return item?.presentaciones ??
+        const ['Según receta médica', 'Otra presentación indicada en la receta'];
+  }
 
-  List<String> get _sugerenciasDosis {
-    final nombre = _nombre.text.trim().toLowerCase();
-    for (final entrada in _presentacionesComunes.entries) {
-      if (nombre == entrada.key) return entrada.value;
-    }
-    return const ['Según receta médica', 'Otra presentación indicada en la receta'];
+  Future<void> _elegirMedicamento() async {
+    final elegido = await mostrarSelectorMedicamento(context);
+    if (elegido == null || !mounted) return;
+    setState(() {
+      // Si cambia el medicamento, la presentación anterior ya no aplica.
+      if (claveMedicamento(_nombre.text) != claveMedicamento(elegido)) {
+        _dosis.clear();
+      }
+      _nombre.text = elegido;
+    });
   }
 
 
@@ -173,7 +170,17 @@ class _NewMedicinaScreenState extends State<NewMedicinaScreen> {
       _mensaje('Selecciona el paciente al que pertenece el medicamento.');
       return;
     }
-
+        final dup = app.medicamentoDuplicado(
+      emailPaciente,
+      _nombre.text,
+      _dosis.text,
+      ignorarId: widget.med?.id,
+    );
+    if (dup != null) {
+      _mensaje('Ya tienes "${dup.nombre}" con esa presentación. '
+          'Si necesitas otro horario, agrégalo en "Recordatorios".');
+      return;
+    }
     setState(() => _guardando = true);
 
     try {
@@ -412,15 +419,19 @@ class _NewMedicinaScreenState extends State<NewMedicinaScreen> {
 
                     _etiqueta('Nombre del medicamento'),
                     const SizedBox(height: 8),
-                    TextFormField(
+                                       TextFormField(
                       controller: _nombre,
-                      textCapitalization: TextCapitalization.sentences,
-                      textInputAction: TextInputAction.next,
+                      readOnly: true,
                       validator: _requerido,
-                      onChanged: (_) => setState(() {}),
+                      onTap: _elegirMedicamento,
                       decoration: _decoracion(
-                        'Ej. Paracetamol',
-                        Icons.medication_outlined,
+                        'Busca y selecciona el medicamento',
+                        Icons.search_rounded,
+                      ).copyWith(
+                        suffixIcon: const Icon(
+                          Icons.arrow_drop_down_rounded,
+                          color: kPrimario,
+                        ),
                       ),
                     ),
 

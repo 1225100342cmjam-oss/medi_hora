@@ -1,5 +1,5 @@
 import 'dart:convert';
-
+import 'catalogo_medicamentos.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -1291,6 +1291,24 @@ class AppState extends ChangeNotifier {
     m.hora = (act.isNotEmpty ? act.first : l.first).hora;
   }
 
+      /// Devuelve la medicina activa del mismo paciente con el mismo nombre
+  /// (unificando alias) y la misma presentación, o null si no hay duplicado.
+  Medicamento? medicamentoDuplicado(
+      String pacienteEmail, String nombre, String dosis,
+      {String? ignorarId}) {
+    final n = claveMedicamento(nombre);
+    final d = normalizarTexto(dosis);
+    for (final m in meds) {
+      if (m.id == ignorarId || !m.activo || m.pacienteEmail != pacienteEmail) {
+        continue;
+      }
+      if (claveMedicamento(m.nombre) == n && normalizarTexto(m.dosis) == d) {
+        return m;
+      }
+    }
+    return null;
+  }
+
     void addMed(String nombre, String dosis, String hora, String info,
       String pacienteEmail,
       {double cantidadPorToma = 1, double? tabletasCaja}) {
@@ -1306,8 +1324,12 @@ class AppState extends ChangeNotifier {
       cantidadPorToma:
           cantidadPorToma <= 0 ? 1.0 : redondearUnidades(cantidadPorToma),
       creadoPor: current!.email,
-    );
+    ); 
+     if (medicamentoDuplicado(pacienteEmail, nombre, dosis) != null) {
+      throw StateError('Medicamento duplicado');
+    }
     meds.add(m);
+      
 
     // Las existencias del botiquín arrancan con las tabletas de la caja.
     if (tabletasCaja != null && tabletasCaja > 0) {
