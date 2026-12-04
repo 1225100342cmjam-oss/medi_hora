@@ -20,9 +20,129 @@ class SyncService {
   Future<void> _cola = Future.value();
   String? _yo;
 
-  static const _cols = ['meds', 'recordatorios', 'tomas', 'existencias', 'config'];
+  static const _cols = [
+  'meds',
+  'recordatorios',
+  'tomas',
+  'existencias',
+  'config',
+  'consentimientos',
+];
   static const _borrables = ['patients/', 'vinculos/'];
+    /// Registra un documento como sincronizado para evitar volver a subirlo.
+  void marcar(String ruta, Map<String, dynamic> json) {
+    _ultimo[ruta] = jsonEncode(json);
+    _rechazados.remove(ruta);
+  }
 
+  /// Retira de la caché un documento eliminado remotamente.
+  void olvidar(String ruta) {
+    _ultimo.remove(ruta);
+    _rechazados.remove(ruta);
+  }
+
+  /// Elimina los datos de una cuenta de Firestore.
+  /// Se ejecuta antes de eliminar la cuenta de Firebase Authentication.
+  Future<void> borrarDatosNube(String email) async {
+    final correo = email.trim().toLowerCase();
+
+    // Detenemos los listeners para evitar que interfieran con la eliminación.
+    detener();
+
+    // Elimina los documentos de las colecciones privadas del paciente.
+    const colecciones = [
+      'meds',
+      'recordatorios',
+      'tomas',
+      'existencias',
+      'consentimientos',
+    ];
+
+    for (final nombre in colecciones) {
+      final ref = _db.collection('patients/$correo/$nombre');
+      final resultado = await ref.get();
+
+      for (var i = 0; i < resultado.docs.length; i += 450) {
+        final lote = _db.batch();
+        final fin = (i + 450 < resultado.docs.length)
+            ? i + 450
+            : resultado.docs.length;
+
+        for (final doc in resultado.docs.sublist(i, fin)) {
+          lote.delete(doc.reference);
+        }
+
+        await lote.commit();
+      }
+    }
+
+    // Elimina la configuración general del paciente.
+    await _db.doc('patients/$correo/config/general').delete();
+
+    // Busca los vínculos donde participa como paciente o cuidador.
+    final vinculosPaciente = await _db
+        .collection('vinculos')
+        .where('pacienteEmail', isEqualTo: correo)
+        .get();
+
+    final vinculosCuidador = await _db
+        .collection('vinculos')
+        .where('cuidadorEmail', isEqualTo: correo)
+        .get();
+
+    final vinculos = <String, DocumentReference>{
+      for (final d in vinculosPaciente.docs) d.id: d.reference,
+      for (final d in vinculosCuidador.docs) d.id: d.reference,
+    };
+
+    // Elimina los vínculos encontrados.
+    final refsVinculos = vinculos.values.toList();
+    for (var i = 0; i < refsVinculos.length; i += 450) {
+      final lote = _db.batch();
+      final fin = (i + 450 < refsVinculos.length)
+          ? i + 450
+          : refsVinculos.length;
+
+      for (final ref in refsVinculos.sublist(i, fin)) {
+        lote.delete(ref);
+      }
+
+      await lote.commit();
+    }
+
+    // Elimina las notificaciones relacionadas con la cuenta.
+    final recibidas = await _db
+        .collection('notificaciones')
+        .where('destinatarioEmail', isEqualTo: correo)
+        .get();
+
+    final relacionadas = await _db
+        .collection('notificaciones')
+        .where('pacienteEmail', isEqualTo: correo)
+        .get();
+
+    final notificaciones = <String, DocumentReference>{
+      for (final d in recibidas.docs) d.id: d.reference,
+      for (final d in relacionadas.docs) d.id: d.reference,
+    };
+
+    final refsNotificaciones = notificaciones.values.toList();
+    for (var i = 0; i < refsNotificaciones.length; i += 450) {
+      final lote = _db.batch();
+      final fin = (i + 450 < refsNotificaciones.length)
+          ? i + 450
+          : refsNotificaciones.length;
+
+      for (final ref in refsNotificaciones.sublist(i, fin)) {
+        lote.delete(ref);
+      }
+
+      await lote.commit();
+    }
+
+    // Finalmente elimina el perfil público de la cuenta.
+    await _db.doc('users/$correo').delete();
+  }
   // ---------- Subida ----------
   void empujar(Map<String, Map<String, dynamic>> docs) {
     _cola = _cola.then((_) => _empujar(docs)).catchError((_) {});
