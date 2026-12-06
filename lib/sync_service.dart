@@ -2,153 +2,70 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart' show FirebaseException;
 import 'package:firebase_messaging/firebase_messaging.dart';
 
 import 'app_state.dart';
 
+/// Entrada de bitácora pendiente de subir al servidor.
+typedef BitacoraPendiente = ({
+  String ruta,
+  Map<String, dynamic> json,
+  String id,
+  String cadena,
+});
+
+/// Sincroniza los datos de [AppState] con Firestore y registra el token de
+/// notificaciones push (FCM).
+///
+/// Subida: compara cada documento con lo último subido o recibido y solo
+/// escribe lo que cambió. Bajada: aplica únicamente los cambios (`docChanges`),
+/// nunca reemplaza listas completas. Conflictos: gana la última escritura por
+/// documento.
 class SyncService {
   SyncService(this._app);
 
   final AppState _app;
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
-  /// ruta -> último JSON subido o recibido (para subir solo lo que cambió).
+  /// ruta -> último JSON subido o recibido.
   final Map<String, String> _ultimo = {};
+
+  /// Rutas que el servidor rechazó (permisos); no se reintentan en la sesión.
   final Set<String> _rechazados = {};
+
   final Map<String, List<StreamSubscription>> _porPaciente = {};
   final List<StreamSubscription> _cuenta = [];
+  final List<StreamSubscription> _push = [];
   Future<void> _cola = Future.value();
-  String? _yo;
 
   static const _cols = [
-  'meds',
-  'recordatorios',
-  'tomas',
-  'existencias',
-  'config',
-  'consentimientos',
-];
+    'meds',
+    'recordatorios',
+    'tomas',
+    'existencias',
+    'config',
+    'consentimientos',
+  ];
+
+  /// Solo estas rutas se borran del servidor cuando desaparecen localmente.
   static const _borrables = ['patients/', 'vinculos/'];
-    /// Registra un documento como sincronizado para evitar volver a subirlo.
-  void marcar(String ruta, Map<String, dynamic> json) {
-    _ultimo[ruta] = jsonEncode(json);
-    _rechazados.remove(ruta);
+
+  // ---------------------------------------------------------------- Subida
+  void empujar(
+    Map<String, Map<String, dynamic>> docs, [
+    List<BitacoraPendiente> bitacora = const [],
+  ]) {
+    // Con el correo sin verificar las reglas rechazan todo.
+    if (FirebaseAuth.instance.currentUser?.emailVerified != true) return;
+    _cola = _cola.then((_) => _empujar(docs, bitacora)).catchError((_) {});
   }
 
-  /// Retira de la caché un documento eliminado remotamente.
-  void olvidar(String ruta) {
-    _ultimo.remove(ruta);
-    _rechazados.remove(ruta);
-  }
-
-  /// Elimina los datos de una cuenta de Firestore.
-  /// Se ejecuta antes de eliminar la cuenta de Firebase Authentication.
-  Future<void> borrarDatosNube(String email) async {
-    final correo = email.trim().toLowerCase();
-
-    // Detenemos los listeners para evitar que interfieran con la eliminación.
-    detener();
-
-    // Elimina los documentos de las colecciones privadas del paciente.
-    const colecciones = [
-      'meds',
-      'recordatorios',
-      'tomas',
-      'existencias',
-      'consentimientos',
-    ];
-
-    for (final nombre in colecciones) {
-      final ref = _db.collection('patients/$correo/$nombre');
-      final resultado = await ref.get();
-
-      for (var i = 0; i < resultado.docs.length; i += 450) {
-        final lote = _db.batch();
-        final fin = (i + 450 < resultado.docs.length)
-            ? i + 450
-            : resultado.docs.length;
-
-        for (final doc in resultado.docs.sublist(i, fin)) {
-          lote.delete(doc.reference);
-        }
-
-        await lote.commit();
-      }
-    }
-
-    // Elimina la configuración general del paciente.
-    await _db.doc('patients/$correo/config/general').delete();
-
-    // Busca los vínculos donde participa como paciente o cuidador.
-    final vinculosPaciente = await _db
-        .collection('vinculos')
-        .where('pacienteEmail', isEqualTo: correo)
-        .get();
-
-    final vinculosCuidador = await _db
-        .collection('vinculos')
-        .where('cuidadorEmail', isEqualTo: correo)
-        .get();
-
-    final vinculos = <String, DocumentReference>{
-      for (final d in vinculosPaciente.docs) d.id: d.reference,
-      for (final d in vinculosCuidador.docs) d.id: d.reference,
-    };
-
-    // Elimina los vínculos encontrados.
-    final refsVinculos = vinculos.values.toList();
-    for (var i = 0; i < refsVinculos.length; i += 450) {
-      final lote = _db.batch();
-      final fin = (i + 450 < refsVinculos.length)
-          ? i + 450
-          : refsVinculos.length;
-
-      for (final ref in refsVinculos.sublist(i, fin)) {
-        lote.delete(ref);
-      }
-
-      await lote.commit();
-    }
-
-    // Elimina las notificaciones relacionadas con la cuenta.
-    final recibidas = await _db
-        .collection('notificaciones')
-        .where('destinatarioEmail', isEqualTo: correo)
-        .get();
-
-    final relacionadas = await _db
-        .collection('notificaciones')
-        .where('pacienteEmail', isEqualTo: correo)
-        .get();
-
-    final notificaciones = <String, DocumentReference>{
-      for (final d in recibidas.docs) d.id: d.reference,
-      for (final d in relacionadas.docs) d.id: d.reference,
-    };
-
-    final refsNotificaciones = notificaciones.values.toList();
-    for (var i = 0; i < refsNotificaciones.length; i += 450) {
-      final lote = _db.batch();
-      final fin = (i + 450 < refsNotificaciones.length)
-          ? i + 450
-          : refsNotificaciones.length;
-
-      for (final ref in refsNotificaciones.sublist(i, fin)) {
-        lote.delete(ref);
-      }
-
-      await lote.commit();
-    }
-
-    // Finalmente elimina el perfil público de la cuenta.
-    await _db.doc('users/$correo').delete();
-  }
-  // ---------- Subida ----------
-  void empujar(Map<String, Map<String, dynamic>> docs) {
-    _cola = _cola.then((_) => _empujar(docs)).catchError((_) {});
-  }
-
-  Future<void> _empujar(Map<String, Map<String, dynamic>> docs) async {
+  Future<void> _empujar(
+    Map<String, Map<String, dynamic>> docs,
+    List<BitacoraPendiente> bitacora,
+  ) async {
     // Los vínculos van primero para que las reglas permitan los avisos.
     for (final soloVinculos in [true, false]) {
       for (final e in docs.entries) {
@@ -160,10 +77,11 @@ class SyncService {
           _ultimo[e.key] = js;
         } on FirebaseException catch (err) {
           if (err.code == 'permission-denied') _rechazados.add(e.key);
-        }
+        } catch (_) {}
       }
     }
-    // Bajas: solo en datos del paciente y vínculos.
+
+    // Bajas: solo datos del paciente y vínculos.
     for (final ruta in _ultimo.keys.toList()) {
       if (docs.containsKey(ruta) || !_borrables.any(ruta.startsWith)) continue;
       try {
@@ -171,37 +89,79 @@ class SyncService {
       } catch (_) {}
       _ultimo.remove(ruta);
     }
+
+    // Bitácora: solo se crean entradas, nunca se modifican. Se suben en
+    // orden y, si una cadena falla, se detiene para no dejar huecos.
+    final bloqueadas = <String>{};
+    var subio = false;
+    for (final b in bitacora) {
+      if (bloqueadas.contains(b.cadena)) continue;
+      if (_rechazados.contains(b.ruta)) {
+        bloqueadas.add(b.cadena);
+        continue;
+      }
+      try {
+        await _db.doc(b.ruta).set(b.json);
+        _app.bitacoraSubida(b.id);
+        subio = true;
+      } on FirebaseException catch (err) {
+        bloqueadas.add(b.cadena);
+        if (err.code == 'permission-denied') _rechazados.add(b.ruta);
+      } catch (_) {
+        bloqueadas.add(b.cadena);
+      }
+    }
+    if (subio) _app.persistir();
   }
 
-  /// Tras aplicar datos remotos: marca todo como ya sincronizado.
-  void alinear(Map<String, Map<String, dynamic>> docs) {
-    _ultimo
-      ..removeWhere((k, _) => !docs.containsKey(k))
-      ..addAll({for (final e in docs.entries) e.key: jsonEncode(e.value)});
+  /// Marca un documento como ya sincronizado (llegó del servidor).
+  void marcar(String ruta, Map<String, dynamic> json) =>
+      _ultimo[ruta] = jsonEncode(json);
+
+  /// Olvida un documento que el servidor eliminó.
+  void olvidar(String ruta) => _ultimo.remove(ruta);
+
+  // --------------------------------------------------------------- Bajada
+  void _alCambiar(
+      String col, String clave, QuerySnapshot<Map<String, dynamic>> q) {
+    final nuevos = <Map<String, dynamic>>[];
+    final borrados = <Map<String, dynamic>>[];
+    for (final c in q.docChanges) {
+      final data = c.doc.data() ?? {'id': c.doc.id};
+      (c.type == DocumentChangeType.removed ? borrados : nuevos).add(data);
+    }
+    if (nuevos.isEmpty && borrados.isEmpty) return;
+    _app.aplicarRemoto(col, clave, nuevos, borrados: borrados);
   }
 
-  // ---------- Escucha ----------
-  void iniciar(String yo) {
+  /// Escucha los vínculos y avisos del usuario.
+  void iniciar(String yo, {bool bitacora = false}) {
     detener();
-    _yo = yo;
     _cuenta.add(_db
         .collection('vinculos')
         .where('pacienteEmail', isEqualTo: yo)
         .snapshots()
-        .listen((q) => _app.aplicarRemoto('vinculos_paciente', yo,
-            [for (final d in q.docs) d.data()]), onError: (_) {}));
+        .listen((q) => _alCambiar('vinculos_paciente', yo, q),
+            onError: (_) {}));
     _cuenta.add(_db
         .collection('vinculos')
         .where('cuidadorEmail', isEqualTo: yo)
         .snapshots()
-        .listen((q) => _app.aplicarRemoto('vinculos_cuidador', yo,
-            [for (final d in q.docs) d.data()]), onError: (_) {}));
+        .listen((q) => _alCambiar('vinculos_cuidador', yo, q),
+            onError: (_) {}));
     _cuenta.add(_db
         .collection('notificaciones')
         .where('destinatarioEmail', isEqualTo: yo)
         .snapshots()
-        .listen((q) => _app.aplicarRemoto('notificaciones', yo,
-            [for (final d in q.docs) d.data()]), onError: (_) {}));
+        .listen((q) => _alCambiar('notificaciones', yo, q), onError: (_) {}));
+    // El paciente ve la bitácora de su cuenta (incluye lo que hacen sus
+    // cuidadores). Los cuidadores no la leen.
+    if (bitacora) {
+      _cuenta.add(_db
+          .collection('patients/$yo/bitacora')
+          .snapshots()
+          .listen((q) => _alCambiar('bitacora', yo, q), onError: (_) {}));
+    }
   }
 
   /// Escucha los datos de estos pacientes y deja de escuchar a los demás.
@@ -217,7 +177,7 @@ class SyncService {
       _porPaciente[p] = [
         for (final col in _cols)
           _db.collection('patients/$p/$col').snapshots().listen(
-                (q) => _app.aplicarRemoto(col, p, [for (final d in q.docs) d.data()]),
+                (q) => _alCambiar(col, p, q),
                 onError: (_) {},
               ),
       ];
@@ -225,10 +185,11 @@ class SyncService {
   }
 
   void detener() {
-    for (final s in _cuenta) {
+    for (final s in [..._cuenta, ..._push]) {
       s.cancel();
     }
     _cuenta.clear();
+    _push.clear();
     for (final l in _porPaciente.values) {
       for (final s in l) {
         s.cancel();
@@ -239,24 +200,28 @@ class SyncService {
     _rechazados.clear();
   }
 
-  // ---------- Push (FCM) ----------
-  Future<void> registrarToken(String email, {void Function(String, String)? alPrimerPlano}) async {
+  // ------------------------------------------------------------ Push (FCM)
+  Future<void> registrarToken(
+    String email, {
+    void Function(String titulo, String cuerpo)? alPrimerPlano,
+  }) async {
     final fm = FirebaseMessaging.instance;
     await fm.requestPermission();
     final ref = _db.doc('users/$email');
 
     final t = await fm.getToken();
     if (t != null) {
-      await ref.set({'tokens': FieldValue.arrayUnion([t])}, SetOptions(merge: true));
+      await ref.set(
+          {'tokens': FieldValue.arrayUnion([t])}, SetOptions(merge: true));
     }
-    fm.onTokenRefresh.listen((n) =>
-        ref.set({'tokens': FieldValue.arrayUnion([n])}, SetOptions(merge: true)));
+    _push.add(fm.onTokenRefresh.listen((n) => ref.set(
+        {'tokens': FieldValue.arrayUnion([n])}, SetOptions(merge: true))));
 
-    // Con la app abierta FCM no muestra nada solo: lo hacemos con tus alarmas locales.
-    FirebaseMessaging.onMessage.listen((m) {
+    // Con la app abierta FCM no muestra nada solo: se usa la alarma local.
+    _push.add(FirebaseMessaging.onMessage.listen((m) {
       final n = m.notification;
       if (n != null) alPrimerPlano?.call(n.title ?? 'MediHora', n.body ?? '');
-    });
+    }));
   }
 
   Future<void> quitarToken(String email) async {
@@ -270,7 +235,37 @@ class SyncService {
     } catch (_) {}
   }
 
-  /// Para que la función respete la opción de pantalla de bloqueo discreta.
+  /// Para que la función de push respete "ocultar medicamento en bloqueo".
   Future<void> publicarPreferencias(String email, {required bool ocultar}) =>
-      _db.doc('users/$email').set({'ocultarEnBloqueo': ocultar}, SetOptions(merge: true));
+      _db
+          .doc('users/$email')
+          .set({'ocultarEnBloqueo': ocultar}, SetOptions(merge: true));
+
+  // ------------------------------------------------------- Eliminar cuenta
+  /// Borra del servidor todo lo del paciente, sus vínculos, sus avisos y su
+  /// perfil. Lanza una excepción si algo falla.
+  Future<void> borrarDatosNube(String email) async {
+    Future<void> vaciar(Query<Map<String, dynamic>> q) async {
+      while (true) {
+        final s = await q.limit(400).get();
+        if (s.docs.isEmpty) return;
+        final lote = _db.batch();
+        for (final d in s.docs) {
+          lote.delete(d.reference);
+        }
+        await lote.commit();
+      }
+    }
+
+    for (final col in [..._cols, 'bitacora']) {
+      await vaciar(_db.collection('patients/$email/$col'));
+    }
+    await vaciar(_db.collection('users/$email/bitacora'));
+    await vaciar(
+        _db.collection('vinculos').where('pacienteEmail', isEqualTo: email));
+    await vaciar(_db
+        .collection('notificaciones')
+        .where('destinatarioEmail', isEqualTo: email));
+    await _db.doc('users/$email').delete();
+  }
 }

@@ -33,7 +33,7 @@ service cloud.firestore {
       allow read: if esPaciente(p) || conPermiso(p, 'consultarTomas');
       allow write: if esPaciente(p) || conPermiso(p, 'registrarTomas');
     }
-    // registrar una toma también descuenta existencias
+    // Registrar una toma también descuenta existencias.
     match /patients/{p}/existencias/{id} {
       allow read: if esPaciente(p) || conPermiso(p, 'consultarExistencias');
       allow write: if esPaciente(p) || conPermiso(p, 'editarMedicamentos')
@@ -43,17 +43,45 @@ service cloud.firestore {
       allow read: if esPaciente(p) || vinculado(p);
       allow write: if esPaciente(p);
     }
+    // El cuidador necesita ver los consentimientos del paciente: sin ellos
+    // su app no aplica los permisos del vínculo.
+    match /patients/{p}/consentimientos/{id} {
+      allow read: if esPaciente(p) || vinculado(p);
+      allow write: if esPaciente(p);
+    }
 
-    // Vínculos: el paciente los administra; el cuidador solo acepta o rechaza.
+    // Bitácora: solo se pueden CREAR entradas. Nadie las modifica; solo el
+    // paciente puede borrarlas (derecho de supresión al eliminar su cuenta).
+    // Cada entrada debe llevar como actor a quien la escribe.
+    match /patients/{p}/bitacora/{id} {
+      allow read: if esPaciente(p);
+      allow create: if (esPaciente(p) || vinculado(p))
+        && request.resource.data.actor == yo()
+        && request.resource.data.paciente == p
+        && request.resource.data.id == id;
+      allow update: if false;
+      allow delete: if esPaciente(p);
+    }
+    // Acciones del usuario que no pertenecen a ningún paciente.
+    match /users/{email}/bitacora/{id} {
+      allow read, delete: if auth() && yo() == email;
+      allow create: if verificado() && yo() == email
+        && request.resource.data.actor == yo()
+        && request.resource.data.id == id;
+      allow update: if false;
+    }
+
+    // Vínculos: el paciente los administra; el cuidador solo responde.
     match /vinculos/{id} {
       allow read: if verificado() &&
         (resource.data.pacienteEmail == yo() || resource.data.cuidadorEmail == yo());
-      allow create, delete: if verificado() && request.resource.data.pacienteEmail == yo();
+      allow create: if verificado() && request.resource.data.pacienteEmail == yo();
+      allow delete: if verificado() && resource.data.pacienteEmail == yo();
       allow update: if verificado() && (
         resource.data.pacienteEmail == yo() ||
         (resource.data.cuidadorEmail == yo() &&
          request.resource.data.diff(resource.data).affectedKeys()
-           .hasOnly(['estado', 'fechaRevocacion']) &&
+           .hasOnly(['estado', 'fechaRevocacion', 'fechaInicio']) &&
          request.resource.data.estado in ['activo', 'rechazado']));
     }
 

@@ -15,9 +15,10 @@ import 'firebase_options.dart';
 final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+ WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   final state = AppState();
+  state.sync = SyncService(state);
   await state.load();
 
   // Huella o rostro para desbloquear (el PIN siempre es el respaldo).

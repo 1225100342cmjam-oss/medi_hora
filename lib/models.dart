@@ -951,6 +951,16 @@ class EntradaBitacora {
   final String hashPrevio;
   final String hash;
 
+  /// Cadena de hashes a la que pertenece: `actor#dispositivo#paciente`.
+  /// Vacía en las entradas anteriores a la nube (cadena global antigua).
+  final String cadena;
+
+  /// Posición dentro de su cadena (1, 2, 3…). 0 en entradas antiguas.
+  final int seq;
+
+  /// Solo local: ya está guardada en el servidor. No entra al hash.
+  bool sincronizada;
+
   EntradaBitacora({
     required this.id,
     required this.fecha,
@@ -961,10 +971,11 @@ class EntradaBitacora {
     this.tipoObjeto,
     this.objetoId,
     this.detalle,
+    this.cadena = '',
+    this.seq = 0,
+    this.sincronizada = false,
     String? hash,
-  }) : hash = hash ?? '' {
-    // `hash` se completa con [sellar] cuando no se recibe.
-  }
+  }) : hash = hash ?? '';
 
   String _contenido() => [
         hashPrevio,
@@ -976,6 +987,7 @@ class EntradaBitacora {
         tipoObjeto ?? '',
         objetoId ?? '',
         detalle ?? '',
+        if (cadena.isNotEmpty) ...[cadena, '$seq'],
       ].join('|');
 
   String calcularHash() =>
@@ -992,6 +1004,9 @@ class EntradaBitacora {
         objetoId: objetoId,
         detalle: detalle,
         hashPrevio: hashPrevioNuevo,
+        cadena: cadena,
+        seq: seq,
+        sincronizada: sincronizada,
       )._conHash();
 
   EntradaBitacora _conHash() => EntradaBitacora(
@@ -1004,9 +1019,13 @@ class EntradaBitacora {
         objetoId: objetoId,
         detalle: detalle,
         hashPrevio: hashPrevio,
+        cadena: cadena,
+        seq: seq,
+        sincronizada: sincronizada,
         hash: calcularHash(),
       );
 
+  /// Versión local (incluye el indicador de sincronización).
   Map<String, dynamic> toJson() => {
         'id': id,
         'fecha': fecha.toIso8601String(),
@@ -1018,7 +1037,13 @@ class EntradaBitacora {
         'detalle': detalle,
         'hashPrevio': hashPrevio,
         'hash': hash,
+        'cadena': cadena,
+        'seq': seq,
+        'sincronizada': sincronizada,
       };
+
+  /// Versión que se guarda en el servidor.
+  Map<String, dynamic> toNube() => {...toJson()}..remove('sincronizada');
 
   factory EntradaBitacora.fromJson(Map<String, dynamic> j) => EntradaBitacora(
         id: j['id'],
@@ -1032,5 +1057,8 @@ class EntradaBitacora {
         detalle: j['detalle'] as String?,
         hashPrevio: (j['hashPrevio'] as String?) ?? '',
         hash: (j['hash'] as String?) ?? '',
+        cadena: (j['cadena'] as String?) ?? '',
+        seq: (j['seq'] as num?)?.toInt() ?? 0,
+        sincronizada: j['sincronizada'] == true,
       );
 }

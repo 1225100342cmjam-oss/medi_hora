@@ -97,12 +97,22 @@ class AppState extends ChangeNotifier {
   /// Minutos de tolerancia para considerar una toma "a tiempo".
   static const int toleranciaTomaMin = 60;
 
+  /// Identifica este teléfono en la cadena de la bitácora.
+  String _deviceId = '';
+
   int _seq = 0;
   String _id() => '${DateTime.now().microsecondsSinceEpoch}${_seq++}';
 
   // ---------- Persistencia ----------
   Future<void> load() async {
     await _migrarDesdePreferencias();
+
+    var did = await _store.read('device_id');
+    if (did == null || did.isEmpty) {
+      did = _id();
+      await _store.write('device_id', did);
+    }
+    _deviceId = did;
 
     Future<List<dynamic>> l(String k) async =>
         jsonDecode(await _store.read(k) ?? '[]') as List;
@@ -279,7 +289,7 @@ class AppState extends ChangeNotifier {
     _guardar();
     notifyListeners();
     reprogramarAlarmas();
-    sync?.empujar(_docsSincronizables());
+    sync?.empujar(_docsSincronizables(), _bitacoraPendiente());
   }
 
   // ---------- Sincronización con el servidor ----------
@@ -402,6 +412,18 @@ class AppState extends ChangeNotifier {
       case 'vinculos_paciente':
       case 'vinculos_cuidador':
         _mezclar(cuidadores, (c) => c.id, docs, borrados, Cuidador.fromJson);
+      case 'bitacora':
+        // Las entradas son inmutables: solo se agregan las que faltan.
+        final porId = {for (final e in _bitacora) e.id: e};
+        for (final x in docs) {
+          final existente = porId[x['id']];
+          if (existente != null) {
+            existente.sincronizada = true;
+          } else {
+            _bitacora.add(
+                EntradaBitacora.fromJson({...x, 'sincronizada': true}));
+          }
+        }
       case 'notificaciones':
         final ids = notificaciones.map((n) => n.id).toSet();
         for (final x in docs) {
@@ -445,9 +467,9 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
       if (FirebaseAuth.instance.currentUser?.emailVerified != true) return;
 
-      s.iniciar(u.email);
+      s.iniciar(u.email, bitacora: u.rol == Rol.paciente);
       s.reconciliar(_pacientesSync());
-      s.empujar(_docsSincronizables()); // sube lo que ya había en este teléfono
+      s.empujar(_docsSincronizables(), _bitacoraPendiente()); // sube lo pendiente
       await s.registrarToken(u.email,
           alPrimerPlano: (t, c) => alarmas?.avisarAhora(t, c));
       await s.publicarPreferencias(u.email,
@@ -533,6 +555,9 @@ class AppState extends ChangeNotifier {
   /// Lista de solo lectura. No existe ninguna operación para editarla.
   List<EntradaBitacora> get bitacoraCompleta => List.unmodifiable(_bitacora);
 
+  /// Registra una acción. Cada combinación actor + dispositivo + paciente
+  /// forma su propia cadena de hashes, así que dos teléfonos nunca escriben
+  /// en la misma cadena y no hay bifurcaciones.
   void _log(
     AccionBitacora accion, {
     String? paciente,
@@ -542,40 +567,68 @@ class AppState extends ChangeNotifier {
     String? actor,
     bool usarActor = true,
   }) {
-    final previo = _bitacora.isEmpty ? '' : _bitacora.last.hash;
+    final quien = usarActor ? (actor ?? current?.email) : null;
+    final cadena = '${quien ?? 'sistema'}#$_deviceId#${paciente ?? '-'}';
+
+    EntradaBitacora? ultima;
+    for (var i = _bitacora.length - 1; i >= 0; i--) {
+      if (_bitacora[i].cadena == cadena) {
+        ultima = _bitacora[i];
+        break;
+      }
+    }
+    final previo = ultima?.hash ?? '';
     final base = EntradaBitacora(
       id: _id(),
       fecha: DateTime.now(),
-      actor: usarActor ? (actor ?? current?.email) : null,
+      actor: quien,
       paciente: paciente,
       accion: accion,
       tipoObjeto: tipoObjeto,
       objetoId: objetoId,
       detalle: detalle,
       hashPrevio: previo,
+      cadena: cadena,
+      seq: (ultima?.seq ?? 0) + 1,
     );
     _bitacora.add(base.sellar(previo));
   }
 
-  /// Recalcula la cadena tras una eliminación de datos legítima (derecho de
-  /// supresión), para que la verificación siga siendo válida.
+  /// Recalcula solo la cadena antigua (anterior a la nube) tras una
+  /// eliminación de datos legítima (derecho de supresión). Las cadenas nuevas
+  /// se retiran completas, así que siguen siendo válidas.
   void _resellarBitacora() {
     var previo = '';
     final nueva = <EntradaBitacora>[];
     for (final e in _bitacora) {
-      final s = e.sellar(previo);
-      nueva.add(s);
-      previo = s.hash;
+      if (e.cadena.isEmpty) {
+        final s = e.sellar(previo);
+        nueva.add(s);
+        previo = s.hash;
+      } else {
+        nueva.add(e);
+      }
     }
     _bitacora = nueva;
   }
 
-  /// `true` si ninguna entrada fue alterada o retirada de la cadena.
+  /// `true` si ninguna entrada fue alterada o retirada de su cadena.
   bool get bitacoraIntegra {
-    var previo = '';
+    final cadenas = <String, List<EntradaBitacora>>{};
     for (final e in _bitacora) {
-      if (e.hashPrevio != previo || e.calcularHash() != e.hash) return false;
-      previo = e.hash;
+      (cadenas[e.cadena] ??= []).add(e);
+    }
+    for (final c in cadenas.entries) {
+      final nueva = c.key.isNotEmpty;
+      final l = c.value;
+      if (nueva) l.sort((a, b) => a.seq.compareTo(b.seq));
+      var previo = '';
+      var esperada = 1;
+      for (final e in l) {
+        if (e.hashPrevio != previo || e.calcularHash() != e.hash) return false;
+        if (nueva && e.seq != esperada++) return false;
+        previo = e.hash;
+      }
     }
     return true;
   }
@@ -587,8 +640,41 @@ class AppState extends ChangeNotifier {
     final l = _bitacora
         .where((e) => e.paciente == u.email || e.actor == u.email)
         .toList();
-    return l.reversed.toList();
+    l.sort((a, b) => b.fecha.compareTo(a.fecha));
+    return l;
   }
+
+  /// Entradas propias que todavía no están en el servidor. Las anteriores a la
+  /// nube (cadena vacía) se quedan solo en el teléfono.
+  List<BitacoraPendiente> _bitacoraPendiente() {
+    final u = current;
+    if (u == null) return const [];
+    return [
+      for (final e in _bitacora)
+        if (!e.sincronizada && e.cadena.isNotEmpty && e.actor == u.email)
+          (
+            ruta: e.paciente != null
+                ? 'patients/${e.paciente}/bitacora/${e.id}'
+                : 'users/${u.email}/bitacora/${e.id}',
+            json: e.toNube(),
+            id: e.id,
+            cadena: e.cadena,
+          ),
+    ];
+  }
+
+  /// Lo llama [SyncService] cuando una entrada ya quedó en el servidor.
+  void bitacoraSubida(String id) {
+    for (final e in _bitacora) {
+      if (e.id == id) {
+        e.sincronizada = true;
+        return;
+      }
+    }
+  }
+
+  /// Guarda en el teléfono sin notificar a la interfaz.
+  void persistir() => _guardar();
 
   // ---------- Permisos ----------
   AppUser? usuarioPorEmail(String email) {
