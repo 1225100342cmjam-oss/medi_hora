@@ -384,7 +384,7 @@ class _NewMedicinaScreenState extends State<NewMedicinaScreen> {
                       _etiqueta('Paciente'),
                       const SizedBox(height: 8),
                       DropdownButtonFormField<String>(
-                        value: app.pacientesEditables.any(
+                        initialValue: app.pacientesEditables.any(
                           (p) => p.email == _paciente,
                         )
                             ? _paciente
@@ -439,7 +439,7 @@ class _NewMedicinaScreenState extends State<NewMedicinaScreen> {
 
                     _etiqueta('Presentaciones comunes'),
                     const SizedBox(height: 6),
-                    Text(
+                    const Text(
                       'Selecciona una presentación solo si coincide con la receta médica.',
                       style: TextStyle(
                         color: kTextoSecundario,
@@ -506,7 +506,7 @@ class _NewMedicinaScreenState extends State<NewMedicinaScreen> {
                       ),
                     ),
                     const SizedBox(height: 6),
-                    Text(
+                    const Text(
                       'Registra la cantidad que indica el empaque. Si es una presentación distinta, anótala en información adicional.',
                       style: TextStyle(
                         color: kTextoSecundario,

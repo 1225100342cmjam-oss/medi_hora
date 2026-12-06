@@ -54,7 +54,7 @@ class _BitacoraScreenState extends State<BitacoraScreen> {
                 children: [
                   Expanded(
                     child: DropdownButtonFormField<String>(
-                      value: _categoria,
+                      initialValue: _categoria,
                       isExpanded: true,
                       decoration: const InputDecoration(
                           labelText: 'Tipo de acción', isDense: true),
@@ -68,7 +68,7 @@ class _BitacoraScreenState extends State<BitacoraScreen> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: DropdownButtonFormField<int>(
-                      value: _dias,
+                      initialValue: _dias,
                       isExpanded: true,
                       decoration: const InputDecoration(
                           labelText: 'Periodo', isDense: true),

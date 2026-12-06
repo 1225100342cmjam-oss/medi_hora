@@ -132,7 +132,7 @@ class _RecordatorioFormScreenState extends State<RecordatorioFormScreen> {
           children: [
             if (widget.med == null && !_edicion)
               DropdownButtonFormField<Medicamento>(
-                value: editables.contains(_med) ? _med : null,
+                initialValue: editables.contains(_med) ? _med : null,
                 isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Medicamento'),
                 items: [

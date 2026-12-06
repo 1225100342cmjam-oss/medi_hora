@@ -83,7 +83,7 @@ class ReporteMedicoService {
             children: [
               pw.Text(
                 'MediHora',
-                style: pw.TextStyle(
+                style: const pw.TextStyle(
                   color: verde,
                   fontSize: 20,
                   fontWeight: pw.FontWeight.bold,
@@ -113,7 +113,7 @@ class ReporteMedicoService {
 
           pw.Text(
             'Reporte de medicamentos',
-            style: pw.TextStyle(
+            style: const pw.TextStyle(
               fontSize: 23,
               fontWeight: pw.FontWeight.bold,
               color: verde,
@@ -205,7 +205,7 @@ class ReporteMedicoService {
                   m.info.trim().isEmpty ? 'Sin indicaciones' : m.info,
                 ];
               }).toList(),
-              headerStyle: pw.TextStyle(
+              headerStyle: const pw.TextStyle(
                 color: PdfColors.white,
                 fontWeight: pw.FontWeight.bold,
                 fontSize: 9,
@@ -252,7 +252,7 @@ class ReporteMedicoService {
                         ),
                       ])
                   .toList(),
-              headerStyle: pw.TextStyle(
+              headerStyle: const pw.TextStyle(
                 color: PdfColors.white,
                 fontWeight: pw.FontWeight.bold,
                 fontSize: 9,
@@ -315,7 +315,7 @@ class ReporteMedicoService {
         children: [
           pw.TextSpan(
             text: '$titulo: ',
-            style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
+            style: const pw.TextStyle(fontWeight: pw.FontWeight.bold),
           ),
           pw.TextSpan(text: valor),
         ],

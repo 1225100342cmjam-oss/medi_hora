@@ -220,7 +220,7 @@ class _AjustesGeneralesScreenState extends State<AjustesGeneralesScreen> {
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
-                value: kZonasHorarias.contains(_c.zonaHoraria)
+                initialValue: kZonasHorarias.contains(_c.zonaHoraria)
                     ? _c.zonaHoraria
                     : kZonasHorarias.first,
                 isExpanded: true,
@@ -289,7 +289,7 @@ class _AjustesGeneralesScreenState extends State<AjustesGeneralesScreen> {
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<double>(
-                value: const [1.0, 1.15, 1.3, 1.5].contains(_c.escalaTexto)
+                initialValue: const [1.0, 1.15, 1.3, 1.5].contains(_c.escalaTexto)
                     ? _c.escalaTexto
                     : 1.0,
                 isExpanded: true,
