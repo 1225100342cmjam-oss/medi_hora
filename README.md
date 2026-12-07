@@ -4,8 +4,11 @@ MediHora te ayuda a organizar tus medicamentos, recordar tus tomas y llevar el c
 Importante: MediHora organiza información, pero no sustituye las indicaciones de un profesional de la salud ni sugiere dosis. Registra únicamente lo que indica tu receta y, ante cualquier duda, consulta a tu médico o farmacéutico.
 1. Antes de empezar
 Para usar MediHora necesitas:
+
 • Un teléfono Android con conexión a internet para crear tu cuenta y sincronizar tus datos.
+
 • Un correo electrónico al que tengas acceso, para verificar tu cuenta.
+
 • Permitir las notificaciones y las alarmas cuando la app te lo pida. Sin ellas, los recordatorios no sonarán.
 2. Crear tu cuenta
 1.  Abre la app y elige crear una cuenta.
