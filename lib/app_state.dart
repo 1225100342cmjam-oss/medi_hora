@@ -276,6 +276,8 @@ class AppState extends ChangeNotifier {
       } else {
         await _store.write('session', current!.email);
       }
+        }).catchError((Object e) {
+      debugPrint('Error al guardar: $e');
     });
     return _guardando;
   }

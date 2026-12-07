@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-
+import 'package:flutter/foundation.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -53,13 +53,15 @@ class SyncService {
   static const _borrables = ['patients/', 'vinculos/'];
 
   // ---------------------------------------------------------------- Subida
-  void empujar(
+   void empujar(
     Map<String, Map<String, dynamic>> docs, [
     List<BitacoraPendiente> bitacora = const [],
   ]) {
     // Con el correo sin verificar las reglas rechazan todo.
     if (FirebaseAuth.instance.currentUser?.emailVerified != true) return;
-    _cola = _cola.then((_) => _empujar(docs, bitacora)).catchError((_) {});
+    _cola = _cola
+        .then((_) => _empujar(docs, bitacora))
+        .catchError((Object err) => debugPrint('Sync: $err'));
   }
 
   Future<void> _empujar(
@@ -70,17 +72,19 @@ class SyncService {
     for (final soloVinculos in [true, false]) {
       for (final e in docs.entries) {
         if (e.key.startsWith('vinculos/') != soloVinculos) continue;
-        final js = jsonEncode(e.value);
-        if (_ultimo[e.key] == js || _rechazados.contains(e.key)) continue;
         try {
+          final js = jsonEncode(e.value);
+          if (_ultimo[e.key] == js || _rechazados.contains(e.key)) continue;
           await _db.doc(e.key).set(e.value);
           _ultimo[e.key] = js;
         } on FirebaseException catch (err) {
+          debugPrint('Sync: no se pudo escribir ${e.key}: ${err.code}');
           if (err.code == 'permission-denied') _rechazados.add(e.key);
-        } catch (_) {}
+        } catch (err) {
+          debugPrint('Sync: error en ${e.key}: $err');
+        }
       }
     }
-
     // Bajas: solo datos del paciente y vínculos.
     for (final ruta in _ultimo.keys.toList()) {
       if (docs.containsKey(ruta) || !_borrables.any(ruta.startsWith)) continue;
