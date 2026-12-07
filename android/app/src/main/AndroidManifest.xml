@@ -11,6 +11,7 @@
         android:label="medi_hora"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        android:allowBackup="false"
 
         <!-- Receptores para notificaciones programadas y reinicio del dispositivo -->
         <receiver

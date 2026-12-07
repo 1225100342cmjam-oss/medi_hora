@@ -15,28 +15,62 @@ import 'firebase_options.dart';
 final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
- WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  final state = AppState();
-  state.sync = SyncService(state);
-  await state.load();
-
-  // Huella o rostro para desbloquear (el PIN siempre es el respaldo).
-  state.biometria = BiometriaService();
-
-  // Alarmas del sistema: se programan a partir de los recordatorios.
-  final alarmas = NotificationService(navigatorKey: _navigatorKey);
+  WidgetsFlutterBinding.ensureInitialized();
   try {
-    await alarmas.init(state);
-    state.alarmas = alarmas;
-    state.reprogramarAlarmas();
-  } catch (_) {
-    // Si el sistema de notificaciones falla, la app sigue funcionando.
-  }
+    await Firebase.initializeApp(
+        options: DefaultFirebaseOptions.currentPlatform);
 
-  runApp(ChangeNotifierProvider.value(value: state, child: const MediHoraApp()));
+    final state = AppState();
+    state.sync = SyncService(state);
+    await state.load();
+
+    // Huella o rostro para desbloquear (el PIN siempre es el respaldo).
+    state.biometria = BiometriaService();
+
+    // Alarmas del sistema: se programan a partir de los recordatorios.
+    final alarmas = NotificationService(navigatorKey: _navigatorKey);
+    try {
+      await alarmas.init(state);
+      state.alarmas = alarmas;
+      state.reprogramarAlarmas();
+    } catch (_) {
+      // Si el sistema de notificaciones falla, la app sigue funcionando.
+    }
+
+    runApp(ChangeNotifierProvider.value(
+        value: state, child: const MediHoraApp()));
+  } catch (e, s) {
+    runApp(_PantallaErrorInicio(detalle: '$e\n\n$s'));
+  }
 }
 
+class _PantallaErrorInicio extends StatelessWidget {
+  const _PantallaErrorInicio({required this.detalle});
+  final String detalle;
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        home: Scaffold(
+          body: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('MediHora no pudo iniciar',
+                        style: TextStyle(
+                            fontSize: 20, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 12),
+                    SelectableText(detalle),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+}
 class MediHoraApp extends StatefulWidget {
   const MediHoraApp({super.key});
 

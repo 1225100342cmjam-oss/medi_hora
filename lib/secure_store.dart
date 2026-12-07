@@ -5,7 +5,18 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 class SecureStore {
   static const FlutterSecureStorage _s = FlutterSecureStorage();
 
-  Future<String?> read(String key) => _s.read(key: key);
+  Future<String?> read(String key) async {
+    try {
+      return await _s.read(key: key);
+    } catch (_) {
+      // Datos ilegibles (por ejemplo, restaurados de una copia de seguridad
+      // sin su clave de cifrado): se descartan para poder iniciar.
+      try {
+        await _s.deleteAll();
+      } catch (_) {}
+      return null;
+    }
+  }
 
   Future<void> write(String key, String value) =>
       _s.write(key: key, value: value);
